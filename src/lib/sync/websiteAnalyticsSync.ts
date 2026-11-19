@@ -1,4 +1,5 @@
 import prisma from "@/lib/prisma";
+import { invalidateAnalyticsCache } from "@/lib/analyticsService";
 
 export async function runWebsiteAnalyticsSync(): Promise<{
   success: boolean;
@@ -8,7 +9,7 @@ export async function runWebsiteAnalyticsSync(): Promise<{
 }> {
   try {
     const halteApiUrl =
-      process.env.HALTE_API_URL || "https://halte.in/api/haltedb/analytics?days=7";
+      process.env.HALTE_API_URL || "https://halte.in/api/haltedb/analytics?days=30";
 
     const res = await fetch(halteApiUrl, {
       method: "GET",
@@ -83,6 +84,7 @@ export async function runWebsiteAnalyticsSync(): Promise<{
     }
 
     const totalRecords = await prisma.websiteAnalytics.count();
+    invalidateAnalyticsCache();
     return { success: true, syncedCount, totalRecords };
   } catch (err: any) {
     console.error("[Website Analytics Sync Error]:", err);

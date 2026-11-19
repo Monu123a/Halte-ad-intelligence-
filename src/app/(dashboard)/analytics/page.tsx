@@ -1,7 +1,7 @@
 import Link from "next/link";
 import { redirect } from "next/navigation";
 import { getSession } from "@/lib/auth";
-import { getWebsiteAnalyticsData, formatDuration } from "@/lib/analyticsService";
+import { getWebsiteAnalyticsData, formatDuration, invalidateAnalyticsCache } from "@/lib/analyticsService";
 import { runWebsiteAnalyticsSync } from "@/lib/sync/websiteAnalyticsSync";
 import { DateRangeSelector } from "@/components/DateRangeSelector";
 
@@ -28,6 +28,7 @@ export default async function WebsiteAnalyticsPage({ searchParams }: AnalyticsPa
   if (searchParams.sync === "true") {
     try {
       await runWebsiteAnalyticsSync();
+      invalidateAnalyticsCache();
     } catch (e) {
       console.warn("Manual sync error:", e);
     }

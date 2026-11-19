@@ -18,6 +18,22 @@ export async function GET(req: Request) {
   }
 
   try {
+    // 1. Sync Halte website telemetry and abandoned carts first so they never get starved by ad network latency
+    let webSync: any = null;
+    try {
+      webSync = await runWebsiteAnalyticsSync();
+    } catch (e: any) {
+      console.warn("[Cron Sync] WebSync warning:", e.message);
+    }
+
+    let cartSyncResult: any = null;
+    try {
+      cartSyncResult = await runAbandonedCartSync();
+    } catch (e: any) {
+      console.warn("[Cron Sync] CartSync warning:", e.message);
+    }
+
+    // 2. Sync active advertising platform connections
     const connections = await prisma.adConnection.findMany({
       where: { isEnabled: true }
     });
@@ -39,17 +55,6 @@ export async function GET(req: Request) {
         console.error(`[Cron Sync Error] ${conn.platform} ${conn.id}:`, err);
         results.push({ id: conn.id, platform: conn.platform, label: conn.label, status: "error", error: err.message });
       }
-    }
-    
-    // Sync Halte website telemetry (bounce rate, time spent, scroll depth)
-    const webSync = await runWebsiteAnalyticsSync();
-
-    // Sync Halte website abandoned carts for sales recovery
-    let cartSyncResult: any = null;
-    try {
-      cartSyncResult = await runAbandonedCartSync();
-    } catch (e: any) {
-      console.warn("[Cron Sync] CartSync warning:", e.message);
     }
 
     // Sync Geographical Intelligence Performance across all accounts
