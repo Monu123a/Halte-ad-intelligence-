@@ -37,7 +37,7 @@ export async function getLeadsData(currentTag: string = "UNTAGGED", query: strin
       ]
     },
     orderBy: { updatedAt: "desc" },
-    take: 300,
+    take: 1500,
     select: {
       id: true,
       contactRef: true,
@@ -57,6 +57,12 @@ export async function getLeadsData(currentTag: string = "UNTAGGED", query: strin
           campaign: {
             select: {
               name: true,
+              adConnection: {
+                select: {
+                  platform: true,
+                  label: true
+                }
+              },
               brand: {
                 select: { name: true }
               }

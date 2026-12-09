@@ -319,87 +319,56 @@ export default function LeadsClient({
       : "text-[12px] font-semibold text-ink-soft hover:text-ink pb-1 px-1 transition-colors";
   };
 
+  // Channel matching helpers shared by counts & active filter
+  const matchesChannel = (l: any, ch: string): boolean => {
+    const inst = l.instance || "";
+    const text = (l.messageText || "").toLowerCase();
+    const plat = l.platform || "";
+    const acc = (l.accountName || "").toLowerCase();
+    const camp = (l.adSet?.campaign?.name || "").toLowerCase();
+    const connPlat = (l.adSet?.campaign?.adConnection?.platform || "").toUpperCase();
+
+    switch (ch) {
+      case "PHONE_1":
+        return inst.includes("Phone 1") || /\[(phone_1|phone 1)\]/i.test(l.messageText || "");
+      case "PHONE_2":
+        return inst.includes("Phone 2") || /\[(phone_2|phone 2)\]/i.test(l.messageText || "");
+      case "INSTAGRAM":
+        return plat === "Instagram Ad" || text.includes("instagram") || acc.startsWith("@") || camp.includes("instagram");
+      case "INSTAGRAM_BKR":
+        return acc.includes("bkr") || text.includes("bkr") || camp.includes("bkr");
+      case "INSTAGRAM_GARDENA":
+        return acc.includes("gardena") || text.includes("gardena") || camp.includes("gardena");
+      case "FACEBOOK":
+        return plat === "Facebook Ad" || text.includes("facebook") || camp.includes("facebook");
+      case "WEBSITE":
+        return plat === "Halte.in Web" || text.includes("website") || text.includes("halte.in");
+      case "AMAZON":
+        return connPlat === "AMAZON" || plat.toLowerCase().includes("amazon") || acc.includes("amazon") || text.includes("amazon") || text.includes("amzn.in");
+      case "GOOGLE":
+        return connPlat === "GOOGLE" || plat.toLowerCase().includes("google") || acc.includes("google") || text.includes("google");
+      default:
+        return true;
+    }
+  };
+
   // Channel breakdown counts
   const channelCounts = {
     ALL: leads.length,
-    PHONE_1: leads.filter(l => {
-      const inst = l.instance || "";
-      const text = l.messageText || "";
-      return inst.includes("Phone 1") || /\[(phone_1|phone 1)\]/i.test(text);
-    }).length,
-    PHONE_2: leads.filter(l => {
-      const inst = l.instance || "";
-      const text = l.messageText || "";
-      return inst.includes("Phone 2") || /\[(phone_2|phone 2)\]/i.test(text);
-    }).length,
-    INSTAGRAM: leads.filter(l => {
-      const plat = l.platform || "";
-      const text = (l.messageText || "").toLowerCase();
-      const acc = l.accountName || "";
-      const camp = (l.adSet?.campaign?.name || "").toLowerCase();
-      return plat === "Instagram Ad" || text.includes("instagram") || acc.startsWith("@") || camp.includes("instagram");
-    }).length,
-    INSTAGRAM_BKR: leads.filter(l => {
-      const acc = l.accountName || "";
-      const text = (l.messageText || "").toLowerCase();
-      const camp = (l.adSet?.campaign?.name || "").toLowerCase();
-      return acc.includes("bkr") || text.includes("bkr") || camp.includes("bkr");
-    }).length,
-    INSTAGRAM_GARDENA: leads.filter(l => {
-      const acc = l.accountName || "";
-      const text = (l.messageText || "").toLowerCase();
-      const camp = (l.adSet?.campaign?.name || "").toLowerCase();
-      return acc.includes("gardena") || text.includes("gardena") || camp.includes("gardena");
-    }).length,
-    FACEBOOK: leads.filter(l => {
-      const plat = l.platform || "";
-      const text = (l.messageText || "").toLowerCase();
-      const camp = (l.adSet?.campaign?.name || "").toLowerCase();
-      return plat === "Facebook Ad" || text.includes("facebook") || camp.includes("facebook");
-    }).length,
-    WEBSITE: leads.filter(l => {
-      const plat = l.platform || "";
-      const text = (l.messageText || "").toLowerCase();
-      return plat === "Halte.in Web" || text.includes("website") || text.includes("halte.in");
-    }).length,
+    PHONE_1: leads.filter(l => matchesChannel(l, "PHONE_1")).length,
+    PHONE_2: leads.filter(l => matchesChannel(l, "PHONE_2")).length,
+    INSTAGRAM: leads.filter(l => matchesChannel(l, "INSTAGRAM")).length,
+    INSTAGRAM_BKR: leads.filter(l => matchesChannel(l, "INSTAGRAM_BKR")).length,
+    INSTAGRAM_GARDENA: leads.filter(l => matchesChannel(l, "INSTAGRAM_GARDENA")).length,
+    FACEBOOK: leads.filter(l => matchesChannel(l, "FACEBOOK")).length,
+    WEBSITE: leads.filter(l => matchesChannel(l, "WEBSITE")).length,
+    AMAZON: leads.filter(l => matchesChannel(l, "AMAZON")).length,
+    GOOGLE: leads.filter(l => matchesChannel(l, "GOOGLE")).length,
   };
 
   const filteredLeads = leads.filter(l => {
     // 1. Channel filter
-    if (channelFilter === "PHONE_1") {
-      const inst = l.instance || "";
-      const text = l.messageText || "";
-      if (!inst.includes("Phone 1") && !/\[(phone_1|phone 1)\]/i.test(text)) return false;
-    } else if (channelFilter === "PHONE_2") {
-      const inst = l.instance || "";
-      const text = l.messageText || "";
-      if (!inst.includes("Phone 2") && !/\[(phone_2|phone 2)\]/i.test(text)) return false;
-    } else if (channelFilter === "INSTAGRAM") {
-      const plat = l.platform || "";
-      const text = (l.messageText || "").toLowerCase();
-      const acc = l.accountName || "";
-      const camp = (l.adSet?.campaign?.name || "").toLowerCase();
-      if (plat !== "Instagram Ad" && !text.includes("instagram") && !acc.startsWith("@") && !camp.includes("instagram")) return false;
-    } else if (channelFilter === "INSTAGRAM_BKR") {
-      const acc = l.accountName || "";
-      const text = (l.messageText || "").toLowerCase();
-      const camp = (l.adSet?.campaign?.name || "").toLowerCase();
-      if (!acc.includes("bkr") && !text.includes("bkr") && !camp.includes("bkr")) return false;
-    } else if (channelFilter === "INSTAGRAM_GARDENA") {
-      const acc = l.accountName || "";
-      const text = (l.messageText || "").toLowerCase();
-      const camp = (l.adSet?.campaign?.name || "").toLowerCase();
-      if (!acc.includes("gardena") && !text.includes("gardena") && !camp.includes("gardena")) return false;
-    } else if (channelFilter === "FACEBOOK") {
-      const plat = l.platform || "";
-      const text = (l.messageText || "").toLowerCase();
-      const camp = (l.adSet?.campaign?.name || "").toLowerCase();
-      if (plat !== "Facebook Ad" && !text.includes("facebook") && !camp.includes("facebook")) return false;
-    } else if (channelFilter === "WEBSITE") {
-      const plat = l.platform || "";
-      const text = (l.messageText || "").toLowerCase();
-      if (plat !== "Halte.in Web" && !text.includes("website") && !text.includes("halte.in")) return false;
-    }
+    if (channelFilter !== "ALL" && !matchesChannel(l, channelFilter)) return false;
 
     // 2. Search query filter
     if (!searchQuery.trim()) return true;
@@ -408,9 +377,12 @@ export default function LeadsClient({
     const phoneMatch = l.phoneRaw?.toLowerCase().includes(q);
     const msgMatch = l.messageText?.toLowerCase().includes(q);
     const adMatch = l.adSet?.name?.toLowerCase().includes(q);
+    const campMatch = l.adSet?.campaign?.name?.toLowerCase().includes(q);
+    const connPlatMatch = l.adSet?.campaign?.adConnection?.platform?.toLowerCase().includes(q);
+    const platMatch = l.platform?.toLowerCase().includes(q);
     const instMatch = l.instance?.toLowerCase().includes(q);
     const accMatch = l.accountName?.toLowerCase().includes(q);
-    return contactMatch || phoneMatch || msgMatch || adMatch || instMatch || accMatch;
+    return contactMatch || phoneMatch || msgMatch || adMatch || campMatch || connPlatMatch || platMatch || instMatch || accMatch;
   });
 
   return (
@@ -604,6 +576,26 @@ export default function LeadsClient({
           }`}
         >
           <span>🌐</span> Website ({channelCounts.WEBSITE})
+        </button>
+        <button
+          onClick={() => setChannelFilter("AMAZON")}
+          className={`text-[11.5px] font-semibold px-2.5 py-1 rounded-sm border transition-all flex items-center gap-1.5 ${
+            channelFilter === "AMAZON"
+              ? "bg-[#FF9900] text-white border-[#FF9900] shadow-xs"
+              : "bg-white text-ink-soft border-stone hover:text-[#FF9900] hover:border-[#FF9900]/40"
+          }`}
+        >
+          <span>🛒</span> Amazon ({channelCounts.AMAZON})
+        </button>
+        <button
+          onClick={() => setChannelFilter("GOOGLE")}
+          className={`text-[11.5px] font-semibold px-2.5 py-1 rounded-sm border transition-all flex items-center gap-1.5 ${
+            channelFilter === "GOOGLE"
+              ? "bg-[#EA4335] text-white border-[#EA4335] shadow-xs"
+              : "bg-white text-ink-soft border-stone hover:text-[#EA4335] hover:border-[#EA4335]/40"
+          }`}
+        >
+          <span>🔍</span> Google ({channelCounts.GOOGLE})
         </button>
       </div>
 
@@ -812,6 +804,18 @@ export default function LeadsClient({
                     <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded text-[10px] font-bold bg-green/10 text-green border border-green/30">
                       <span className="w-1.5 h-1.5 rounded-full bg-green"></span>
                       🌐 Website CTWA
+                    </span>
+                  )}
+                  {(lead.adSet?.campaign?.adConnection?.platform === "AMAZON" || matchesChannel(lead, "AMAZON")) && (
+                    <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded text-[10px] font-bold bg-[#FF9900]/15 text-[#B45309] border border-[#FF9900]/40">
+                      <span className="w-1.5 h-1.5 rounded-full bg-[#FF9900]"></span>
+                      🛒 Amazon
+                    </span>
+                  )}
+                  {(lead.adSet?.campaign?.adConnection?.platform === "GOOGLE" || matchesChannel(lead, "GOOGLE")) && (
+                    <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded text-[10px] font-bold bg-[#EA4335]/10 text-[#C5221F] border border-[#EA4335]/30">
+                      <span className="w-1.5 h-1.5 rounded-full bg-[#EA4335]"></span>
+                      🔍 Google Ads
                     </span>
                   )}
                   {platformName === "WhatsApp Direct" && !instanceName && (
@@ -1081,11 +1085,24 @@ export default function LeadsClient({
                         <div className="text-[11px] text-ink-soft truncate">{a.campaign.name}</div>
                       )}
                     </div>
-                    {a.campaign?.brand?.name && (
-                      <span className="shrink-0 text-[10.5px] font-semibold px-2 py-0.5 rounded bg-stone/50 text-ink border border-stone">
-                        {a.campaign.brand.name}
-                      </span>
-                    )}
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      {a.campaign?.adConnection?.platform && (
+                        <span className={`text-[10px] font-bold px-1.5 py-0.5 rounded border ${
+                          a.campaign.adConnection.platform === "AMAZON"
+                            ? "bg-[#FEF5E6] text-[#B45309] border-[#FF9900]/40"
+                            : a.campaign.adConnection.platform === "GOOGLE"
+                            ? "bg-red-50 text-[#C5221F] border-red-200"
+                            : "bg-blue-50 text-[#1877F2] border-blue-200"
+                        }`}>
+                          {a.campaign.adConnection.platform}
+                        </span>
+                      )}
+                      {a.campaign?.brand?.name && (
+                        <span className="text-[10.5px] font-semibold px-2 py-0.5 rounded bg-stone/50 text-ink border border-stone">
+                          {a.campaign.brand.name}
+                        </span>
+                      )}
+                    </div>
                   </button>
                 ))
               )}

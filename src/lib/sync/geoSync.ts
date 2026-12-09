@@ -1,5 +1,8 @@
 import prisma from "@/lib/prisma";
-import { decrypt } from "@/lib/crypto";
+import { decrypt, encrypt } from "@/lib/crypto";
+import { GoogleAdsConnector } from "@/lib/connector/google";
+import { syncGoogleGeoForConnection } from "@/lib/sync/googleSync";
+import { invalidateGeoReportCache } from "@/lib/geoIntelligence";
 
 interface PresetConfig {
   preset: string;
@@ -13,11 +16,16 @@ const PRESETS: PresetConfig[] = [
 ];
 
 export async function runGeoSync(): Promise<{ success: boolean; totalRegions: number; totalSpend: number; totalLeads: number }> {
-  const connections = await prisma.adConnection.findMany({
-    where: { platform: "META", isEnabled: true, status: "CONNECTED" }
-  });
+  const [metaConnections, googleConnections] = await Promise.all([
+    prisma.adConnection.findMany({
+      where: { platform: "META", isEnabled: true, status: "CONNECTED" }
+    }),
+    prisma.adConnection.findMany({
+      where: { platform: "GOOGLE", isEnabled: true }
+    })
+  ]);
 
-  if (connections.length === 0) {
+  if (metaConnections.length === 0 && googleConnections.length === 0) {
     return { success: false, totalRegions: 0, totalSpend: 0, totalLeads: 0 };
   }
 
@@ -25,7 +33,7 @@ export async function runGeoSync(): Promise<{ success: boolean; totalRegions: nu
   let grandTotalLeads = 0;
   let regionsCount = 0;
 
-  for (const conn of connections) {
+  for (const conn of metaConnections) {
     if (!conn.accessTokenEnc) continue;
 
     try {
@@ -109,6 +117,35 @@ export async function runGeoSync(): Promise<{ success: boolean; totalRegions: nu
       console.error(`[GeoSync] Error processing ${conn.label}:`, err.message);
     }
   }
+
+  // Sync Google Ads Geographical Performance & Location Targeting Criteria
+  const googleConnector = new GoogleAdsConnector();
+  for (const gConn of googleConnections) {
+    if (!gConn.accessTokenEnc) continue;
+    try {
+      let accessToken = decrypt(gConn.accessTokenEnc);
+      if (gConn.refreshTokenEnc && (!gConn.tokenExpiresAt || gConn.tokenExpiresAt <= new Date())) {
+        const refreshed = await googleConnector.refreshToken(decrypt(gConn.refreshTokenEnc));
+        accessToken = refreshed.accessToken;
+        await prisma.adConnection.update({
+          where: { id: gConn.id },
+          data: { accessTokenEnc: encrypt(accessToken), tokenExpiresAt: refreshed.expiresAt }
+        });
+      }
+      let metadata: any = undefined;
+      if (gConn.metadata) {
+        try { metadata = JSON.parse(gConn.metadata); } catch {}
+      }
+      const gGeo = await syncGoogleGeoForConnection(gConn, accessToken, metadata);
+      regionsCount += gGeo.totalRegions;
+      grandTotalSpend += gGeo.totalSpend;
+      grandTotalLeads += gGeo.totalConversions;
+    } catch (err: any) {
+      console.error(`[GeoSync Google] Error processing ${gConn.label}:`, err.message);
+    }
+  }
+
+  invalidateGeoReportCache();
 
   return {
     success: true,

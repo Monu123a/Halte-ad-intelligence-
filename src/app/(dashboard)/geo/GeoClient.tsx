@@ -28,6 +28,7 @@ export function GeoClient({ initialData }: { initialData: GeoReportData }) {
   const [data, setData] = useState<GeoReportData>(initialData);
   const [currentPreset, setCurrentPreset] = useState<string>(initialData.summary.selectedTimeRange || "all");
   const [currentBrand, setCurrentBrand] = useState<string>(initialData.summary.selectedBrand || "ALL");
+  const [currentPlatform, setCurrentPlatform] = useState<"ALL" | "META" | "GOOGLE">(initialData.summary.selectedPlatform || "ALL");
   const [search, setSearch] = useState("");
   const [selectedZone, setSelectedZone] = useState("ALL");
   const [sortBy, setSortBy] = useState<"demand" | "leads" | "whatsapp" | "cpl" | "spend">("demand");
@@ -40,7 +41,17 @@ export function GeoClient({ initialData }: { initialData: GeoReportData }) {
     setData(initialData);
     setCurrentPreset(initialData.summary.selectedTimeRange || "all");
     setCurrentBrand(initialData.summary.selectedBrand || "ALL");
+    setCurrentPlatform(initialData.summary.selectedPlatform || "ALL");
   }, [initialData]);
+
+  const handlePlatformChange = (platform: "ALL" | "META" | "GOOGLE") => {
+    setCurrentPlatform(platform);
+    const params = new URLSearchParams(typeof window !== "undefined" ? window.location.search : "");
+    if (platform !== "ALL") params.set("platform", platform);
+    else params.delete("platform");
+    const qs = params.toString();
+    router.push(qs ? `/geo?${qs}` : "/geo");
+  };
 
   const zones = ["ALL", "North", "West", "South", "East", "Central", "North East"];
 
@@ -168,13 +179,34 @@ export function GeoClient({ initialData }: { initialData: GeoReportData }) {
             className="flex items-center gap-2 bg-ink text-white py-2 px-3.5 rounded text-[12.5px] font-medium hover:bg-ink/90 transition-colors disabled:opacity-60"
           >
             <RefreshCw className={`w-3.5 h-3.5 ${isSyncing ? "animate-spin" : ""}`} />
-            <span>{isSyncing ? "Syncing Meta..." : "Sync Fresh Data"}</span>
+            <span>{isSyncing ? "Syncing Meta & Google..." : "Sync Fresh Data"}</span>
           </button>
         </div>
       </div>
 
-      {/* Brand-Wise Filter Tabs */}
+      {/* Platform & Brand Filter Tabs */}
       <div className="flex flex-wrap items-center justify-between gap-3 bg-stone/20 p-2.5 rounded-lg border border-stone">
+        <div className="flex items-center gap-1.5 flex-wrap">
+          <span className="text-[12px] font-semibold text-ink-soft mr-1">Platform:</span>
+          {(["ALL", "META", "GOOGLE"] as const).map((plat) => (
+            <button
+              key={plat}
+              onClick={() => handlePlatformChange(plat)}
+              className={`px-3 py-1.5 rounded-md text-[12px] font-semibold transition-all ${
+                currentPlatform === plat
+                  ? plat === "GOOGLE"
+                    ? "bg-[#EA4335] text-white shadow-2xs"
+                    : plat === "META"
+                    ? "bg-[#1877F2] text-white shadow-2xs"
+                    : "bg-ink text-white shadow-2xs"
+                  : "bg-card text-ink-soft border border-stone hover:text-ink"
+              }`}
+            >
+              {plat === "ALL" ? "All Platforms (Meta + Google)" : plat === "META" ? "Meta Ads" : "Google Ads"}
+            </button>
+          ))}
+        </div>
+
         <div className="flex items-center gap-1.5 flex-wrap">
           <span className="text-[12px] font-semibold text-ink-soft mr-1 flex items-center gap-1">
             <SlidersHorizontal className="w-3.5 h-3.5" />
@@ -562,7 +594,7 @@ export function GeoClient({ initialData }: { initialData: GeoReportData }) {
                         <div className="flex justify-between items-center mb-2.5">
                           <span className="text-[11.5px] font-bold uppercase tracking-wider text-ink-soft flex items-center gap-1.5">
                             <MapPin className="w-3.5 h-3.5 text-green" />
-                            Best Cities &amp; Districts to Target in Meta Ads Manager ({row.topDistricts.length} Locations)
+                            Best Cities &amp; Districts to Target in Meta &amp; Google Ads ({row.topDistricts.length} Locations)
                           </span>
                           <button
                             onClick={() => copyToClipboard(row.state, row.topDistricts)}
@@ -576,7 +608,7 @@ export function GeoClient({ initialData }: { initialData: GeoReportData }) {
                             ) : (
                               <>
                                 <Copy className="w-3.5 h-3.5 text-ink-soft" />
-                                <span>Copy Cities for Meta Ads</span>
+                                <span>Copy Cities for Ads Manager / Google Ads</span>
                               </>
                             )}
                           </button>
@@ -592,6 +624,31 @@ export function GeoClient({ initialData }: { initialData: GeoReportData }) {
                           ))}
                         </div>
                       </div>
+
+                      {/* Google Ads City Telemetry (when synced for this state) */}
+                      {(row.googleSpend || 0) > 0 && (
+                        <div className="bg-card p-4 rounded border border-[#EA4335]/30 space-y-2.5">
+                          <div className="flex flex-wrap justify-between items-center gap-2">
+                            <span className="text-[11.5px] font-bold uppercase tracking-wider text-[#C5221F] flex items-center gap-1.5">
+                              <span>🔍</span> Google Ads Location Telemetry in {row.state}
+                            </span>
+                            <div className="flex items-center gap-4 text-[12px] font-mono">
+                              <span>Spend: <strong className="text-ink">₹{(row.googleSpend || 0).toLocaleString()}</strong></span>
+                              <span>Clicks: <strong className="text-ink">{(row.googleClicks || 0).toLocaleString()}</strong></span>
+                              <span>Conv.: <strong className="text-green">{row.googleConversions || 0}</strong></span>
+                            </div>
+                          </div>
+                          {row.googleTopCities && row.googleTopCities.length > 0 && (
+                            <div className="flex flex-wrap gap-2 pt-1">
+                              {row.googleTopCities.map((c, cIdx) => (
+                                <span key={`${c.city}-${cIdx}`} className="text-[11.5px] bg-[#FAF9F6] border border-stone px-2.5 py-1 rounded text-ink">
+                                  <strong>{c.city}</strong>: ₹{c.spend.toLocaleString()} &middot; {c.clicks} clicks &middot; <span className="text-green font-semibold">{c.conversions} conv</span>
+                                </span>
+                              ))}
+                            </div>
+                          )}
+                        </div>
+                      )}
 
                       {/* Panel 2 & 3: Product Fit & Creative Angle */}
                       <div className="grid grid-cols-1 md:grid-cols-2 gap-4">

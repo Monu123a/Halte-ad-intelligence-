@@ -1,11 +1,16 @@
 import * as XLSX from "xlsx";
 import prisma from "@/lib/prisma";
+import { invalidateAmazonMetricsCache } from "@/lib/amazonMetrics";
 
 export interface ParsedAmazonRow {
   date: Date;
   campaignName: string;
+  adGroupName: string;
   campaignType: string;
   status: string;
+  keywordText: string | null;
+  matchType: string | null;
+  targetingType: "KEYWORD" | "SEARCH_TERM" | null;
   impressions: number;
   clicks: number;
   spend: number;
@@ -101,6 +106,28 @@ export function parseAmazonReportBuffer(buffer: Buffer): ParsedAmazonRow[] {
 
     const campaignType = getVal("Type", "Campaign Type", "Targeting Type") || "Sponsored Products";
     const status = getVal("Status", "Campaign Status", "State") || "ENABLED";
+    const adGroupName = String(getVal("Ad Group Name", "Ad group name", "Ad Group") || "").trim();
+
+    const searchTermVal = getVal("Customer Search Term", "Search Term", "Matched Product");
+    const keywordVal = getVal("Keyword", "Keyword Text", "Targeting Expression");
+    const rawTargeting = getVal("Targeting");
+    const targetingIsMode = typeof rawTargeting === "string" && ["manual", "automatic", "auto"].includes(rawTargeting.trim().toLowerCase());
+
+    let keywordText: string | null = null;
+    let targetingType: "KEYWORD" | "SEARCH_TERM" | null = null;
+    if (searchTermVal) {
+      keywordText = String(searchTermVal).trim();
+      targetingType = "SEARCH_TERM";
+    } else if (keywordVal) {
+      keywordText = String(keywordVal).trim();
+      targetingType = "KEYWORD";
+    } else if (rawTargeting && !targetingIsMode) {
+      keywordText = String(rawTargeting).trim();
+      targetingType = "KEYWORD";
+    }
+
+    const matchTypeRaw = getVal("Match Type", "Match type");
+    const matchType = matchTypeRaw ? String(matchTypeRaw).trim().toUpperCase() : (targetingType === "SEARCH_TERM" ? "SEARCH_TERM" : keywordText ? "MANUAL" : null);
 
     const cleanNum = (val: any) => {
       if (typeof val === "number") return val;
@@ -112,7 +139,7 @@ export function parseAmazonReportBuffer(buffer: Buffer): ParsedAmazonRow[] {
 
     const impressions = Math.round(cleanNum(getVal("Impressions", "Impression")));
     const clicks = Math.round(cleanNum(getVal("Clicks", "Click")));
-    const spend = cleanNum(getVal("Spend", "Cost"));
+    const spend = cleanNum(getVal("Spend", "Total cost", "Cost"));
     const orders = Math.round(cleanNum(getVal("7 Day Total Orders", "14 Day Total Orders", "Total Orders", "Orders", "Units")));
     const sales = cleanNum(getVal("7 Day Total Sales", "14 Day Total Sales", "Total Sales", "Sales"));
 
@@ -124,8 +151,12 @@ export function parseAmazonReportBuffer(buffer: Buffer): ParsedAmazonRow[] {
     parsed.push({
       date: rowDate,
       campaignName: String(campaignName).trim(),
+      adGroupName,
       campaignType: String(campaignType).trim(),
       status: String(status).toUpperCase(),
+      keywordText,
+      matchType,
+      targetingType,
       impressions,
       clicks,
       spend,
@@ -273,41 +304,114 @@ export async function ingestAmazonReportRows(rows: ParsedAmazonRow[], sourceLabe
       }
     });
 
-    // Upsert Daily Metrics for this campaign
+    // Aggregate Daily Metrics by date so multi-keyword reports sum cleanly per campaign/day
+    const byDate = new Map<string, { date: Date; spend: number; impressions: number; clicks: number; orders: number; sales: number }>();
     for (const r of cRows) {
       const metricDate = new Date(r.date.getFullYear(), r.date.getMonth(), r.date.getDate());
+      const dKey = metricDate.toISOString();
+      const cur = byDate.get(dKey) || { date: metricDate, spend: 0, impressions: 0, clicks: 0, orders: 0, sales: 0 };
+      cur.spend += r.spend;
+      cur.impressions += r.impressions;
+      cur.clicks += r.clicks;
+      cur.orders += r.orders;
+      cur.sales += r.sales;
+      byDate.set(dKey, cur);
+
+      // Persist granular keyword / search-term targeting rows when present
+      if (r.keywordText && r.targetingType) {
+        const kwAcos = r.sales > 0 ? Math.round((r.spend / r.sales) * 1000) / 10 : null;
+        const kwRoas = r.spend > 0 ? Math.round((r.sales / r.spend) * 100) / 100 : null;
+        await prisma.keywordMetric.upsert({
+          where: {
+            adConnectionId_platform_campaignId_adGroupName_keywordText_matchType_targetingType_dateWindow: {
+              adConnectionId: conn.id,
+              platform: "AMAZON",
+              campaignId: platformCampaignId,
+              adGroupName: r.adGroupName || "",
+              keywordText: r.keywordText,
+              matchType: r.matchType || "MANUAL",
+              targetingType: r.targetingType,
+              dateWindow: "30d"
+            }
+          },
+          update: {
+            campaignName: cName,
+            status: r.status,
+            brand: detectedBrand || "Halte / General",
+            spend: r.spend,
+            impressions: r.impressions,
+            clicks: r.clicks,
+            conversions: r.orders,
+            sales: r.sales,
+            orders: r.orders,
+            ctr: r.ctr,
+            cpc: r.cpc,
+            acos: kwAcos,
+            roas: kwRoas
+          },
+          create: {
+            adConnectionId: conn.id,
+            platform: "AMAZON",
+            campaignId: platformCampaignId,
+            campaignName: cName,
+            adGroupName: r.adGroupName || "",
+            keywordText: r.keywordText,
+            matchType: r.matchType || "MANUAL",
+            targetingType: r.targetingType,
+            status: r.status,
+            brand: detectedBrand || "Halte / General",
+            spend: r.spend,
+            impressions: r.impressions,
+            clicks: r.clicks,
+            conversions: r.orders,
+            sales: r.sales,
+            orders: r.orders,
+            ctr: r.ctr,
+            cpc: r.cpc,
+            acos: kwAcos,
+            roas: kwRoas,
+            dateWindow: "30d"
+          }
+        });
+      }
+    }
+
+    // Upsert Daily Metrics for this campaign (skip overwriting if only keyword rows with 0 camp spend? No, sum matches report)
+    for (const agg of Array.from(byDate.values())) {
+      const aggAcos = agg.sales > 0 ? Math.round((agg.spend / agg.sales) * 1000) / 10 : null;
+      const aggRoas = agg.spend > 0 ? Math.round((agg.sales / agg.spend) * 100) / 100 : null;
       await prisma.dailyMetric.upsert({
         where: {
           adSetId_date: {
             adSetId: adSet.id,
-            date: metricDate
+            date: agg.date
           }
         },
         update: {
-          spend: r.spend,
-          impressions: r.impressions,
-          clicks: r.clicks,
+          spend: agg.spend,
+          impressions: agg.impressions,
+          clicks: agg.clicks,
           rawResponse: {
-            orders: r.orders,
-            sales: r.sales,
-            acos: r.acos,
-            roas: r.roas,
-            conversions: r.orders,
+            orders: agg.orders,
+            sales: agg.sales,
+            acos: aggAcos,
+            roas: aggRoas,
+            conversions: agg.orders,
             source: "amazon_report"
           }
         },
         create: {
           adSetId: adSet.id,
-          date: metricDate,
-          spend: r.spend,
-          impressions: r.impressions,
-          clicks: r.clicks,
+          date: agg.date,
+          spend: agg.spend,
+          impressions: agg.impressions,
+          clicks: agg.clicks,
           rawResponse: {
-            orders: r.orders,
-            sales: r.sales,
-            acos: r.acos,
-            roas: r.roas,
-            conversions: r.orders,
+            orders: agg.orders,
+            sales: agg.sales,
+            acos: aggAcos,
+            roas: aggRoas,
+            conversions: agg.orders,
             source: "amazon_report"
           }
         }
@@ -315,9 +419,12 @@ export async function ingestAmazonReportRows(rows: ParsedAmazonRow[], sourceLabe
     }
   }, 12);
 
+  invalidateAmazonMetricsCache();
+
   return {
     connectionId: conn.id,
     campaignsCount: campaignNames.length,
-    rowsIngested: rows.length
+    rowsIngested: rows.length,
+    keywordsIngested: rows.filter(r => Boolean(r.keywordText)).length
   };
 }

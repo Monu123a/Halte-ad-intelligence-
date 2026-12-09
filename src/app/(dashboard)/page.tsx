@@ -3,6 +3,7 @@ import { getWebsiteAnalyticsSummary, formatDuration } from "@/lib/analyticsServi
 import { getMetaOverviewMetrics } from "@/lib/metaBasicMetrics";
 import { getGoogleOverviewMetrics } from "@/lib/googleMetrics";
 import { getAmazonOverviewMetrics } from "@/lib/amazonMetrics";
+import { getKeywordIntelligenceData } from "@/lib/keywordIntelligence";
 import { MetaBasicMetricsOverview } from "@/components/MetaBasicMetricsOverview";
 import { DateRangeSelector } from "@/components/DateRangeSelector";
 import { SyncTimelineBadge } from "@/components/SyncTimelineBadge";
@@ -52,7 +53,7 @@ async function OverviewContent({
       }
     : undefined;
 
-  const [recommendationsRaw, stats, webOverview, brands, metaBasicMetrics, googleBasicMetrics, amazonBasicMetrics, syncTimeline] = await Promise.all([
+  const [recommendationsRaw, stats, webOverview, brands, metaBasicMetrics, googleBasicMetrics, amazonBasicMetrics, syncTimeline, keywordIntel] = await Promise.all([
     getDashboardRecommendations(range, customRange),
     getOverviewStats(range, customRange),
     getWebsiteAnalyticsSummary(
@@ -64,7 +65,8 @@ async function OverviewContent({
     getMetaOverviewMetrics(customRange),
     getGoogleOverviewMetrics(customRange),
     getAmazonOverviewMetrics(customRange),
-    getSyncTimelineOverview()
+    getSyncTimelineOverview(),
+    getKeywordIntelligenceData()
   ]);
 
   // Platform Counts for tabs
@@ -263,6 +265,7 @@ async function OverviewContent({
         initialTimeRange={range}
         initialPlatform={selectedPlatformFilter === "GOOGLE" ? "GOOGLE" : selectedPlatformFilter === "AMAZON" ? "AMAZON" : "META"}
         syncTimeline={syncTimeline}
+        keywordIntel={keywordIntel}
       />
 
       <div className="grid grid-cols-5 gap-[1px] bg-stone border border-stone mb-7 rounded-md overflow-hidden">

@@ -166,6 +166,7 @@ export async function POST(req: Request) {
         select: {
           name: true,
           products: true,
+          adConnection: { select: { platform: true } },
           brand: { select: { id: true, name: true } }
         }
       }

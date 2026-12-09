@@ -13,7 +13,7 @@ export const metadata = {
 export default async function GeoIntelligencePage({
   searchParams,
 }: {
-  searchParams?: { timeRange?: string; range?: string; brand?: string; from?: string; to?: string };
+  searchParams?: { timeRange?: string; range?: string; brand?: string; platform?: string; from?: string; to?: string };
 }) {
   const session = await getSession();
   if (session?.role === "LEAD_TAGGER") {
@@ -33,6 +33,9 @@ export default async function GeoIntelligencePage({
       : "all";
 
   const brand = searchParams?.brand || "ALL";
+  const platformParam = (searchParams?.platform || "ALL").toUpperCase();
+  const validPlatform: "ALL" | "META" | "GOOGLE" =
+    platformParam === "META" ? "META" : platformParam === "GOOGLE" ? "GOOGLE" : "ALL";
   const from = searchParams?.from;
   const to = searchParams?.to;
 
@@ -43,7 +46,7 @@ export default async function GeoIntelligencePage({
       }
     : undefined;
 
-  const report = await getGeographicalReport(validRange, brand, customRange);
+  const report = await getGeographicalReport(validRange, brand, customRange, validPlatform);
 
   return <GeoClient initialData={report} />;
 }

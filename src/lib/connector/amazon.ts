@@ -304,5 +304,24 @@ export class AmazonAdsConnector implements AdPlatformConnector {
     return metrics;
   }
 
+  async fetchKeywordMetrics(accessToken: string, adAccountId: string, metadata?: any) {
+    const baseUrl = this.getBaseUrl(metadata?.countryCode);
+    const headers = {
+      "Authorization": `Bearer ${accessToken}`,
+      "Amazon-Advertising-API-ClientId": this.clientId,
+      "Amazon-Advertising-API-Scope": adAccountId,
+      "Content-Type": "application/json"
+    };
+    try {
+      const res = await fetch(`${baseUrl}/v2/sp/keywords`, { headers });
+      if (!res.ok) return [];
+      const data = await res.json();
+      return Array.isArray(data) ? data : [];
+    } catch (e: any) {
+      console.warn("Could not fetch Amazon SP keywords:", e.message);
+      return [];
+    }
+  }
+
   async disconnect(connectionId: string) {}
 }

@@ -58,6 +58,7 @@ model AdConnection {
   createdAt        DateTime  @default(now())
   campaigns        Campaign[]
   geoMetrics       GeoMetric[]
+  keywordMetrics   KeywordMetric[]
 }
 
 enum ConnStatus {
@@ -313,6 +314,40 @@ model AIChatMessage {
 
   @@index([sessionId])
   @@index([createdAt])
+}
+
+model KeywordMetric {
+  id             String       @id @default(cuid())
+  adConnectionId String
+  adConnection   AdConnection @relation(fields: [adConnectionId], references: [id], onDelete: Cascade)
+  platform       AdPlatform
+  campaignId     String
+  campaignName   String
+  adGroupName    String       @default("")
+  keywordText    String
+  matchType      String       // EXACT | PHRASE | BROAD | MANUAL | AUTO | SEARCH_TERM
+  targetingType  String       // KEYWORD | SEARCH_TERM
+  status         String       @default("ENABLED")
+  brand          String?
+  spend          Decimal      @default(0)
+  impressions    Int          @default(0)
+  clicks         Int          @default(0)
+  conversions    Float        @default(0)
+  sales          Decimal      @default(0)
+  orders         Int          @default(0)
+  ctr            Float        @default(0)
+  cpc            Float        @default(0)
+  acos           Float?
+  roas           Float?
+  qualityScore   Int?
+  dateWindow     String       @default("ALL_TIME") // 30d | 90d | 365d | ALL_TIME
+  updatedAt      DateTime     @updatedAt
+
+  @@unique([adConnectionId, platform, campaignId, adGroupName, keywordText, matchType, targetingType, dateWindow])
+  @@index([platform])
+  @@index([campaignId])
+  @@index([targetingType])
+  @@index([brand])
 }
 
 

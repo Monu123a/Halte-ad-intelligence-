@@ -260,4 +260,317 @@ export class GoogleAdsConnector implements AdPlatformConnector {
   async disconnect(connectionId: string) {
     // Optional revoke
   }
+
+  /**
+   * Resolves geoTargetConstants resource names to readable State/City names.
+   */
+  async resolveGeoConstants(
+    accessToken: string,
+    adAccountId: string,
+    resourceNames: string[],
+    loginCustomerId?: string
+  ): Promise<Record<string, { name: string; canonicalName: string; targetType: string }>> {
+    const map: Record<string, { name: string; canonicalName: string; targetType: string }> = {};
+    const unique = Array.from(new Set(resourceNames.filter(Boolean)));
+    for (let i = 0; i < unique.length; i += 100) {
+      const batch = unique.slice(i, i + 100).map(r => `"${r}"`).join(", ");
+      try {
+        const res = await this.executeSearch(
+          accessToken,
+          adAccountId,
+          `SELECT geo_target_constant.resource_name, geo_target_constant.name, geo_target_constant.canonical_name, geo_target_constant.target_type FROM geo_target_constant WHERE geo_target_constant.resource_name IN (${batch})`,
+          loginCustomerId
+        );
+        for (const row of res) {
+          const g = row.geoTargetConstant;
+          if (g?.resourceName) {
+            map[g.resourceName] = {
+              name: g.name || "",
+              canonicalName: g.canonicalName || "",
+              targetType: g.targetType || ""
+            };
+          }
+        }
+      } catch (e: any) {
+        console.warn("Could not resolve geo constants batch:", e.message);
+      }
+    }
+    return map;
+  }
+
+  /**
+   * Fetches keyword criteria metrics (keyword_view) and actual buyer search queries (search_term_view).
+   */
+  async fetchKeywordAndSearchTermMetrics(
+    accessToken: string,
+    adAccountId: string,
+    metadata?: any
+  ): Promise<Array<{
+    campaignId: string;
+    campaignName: string;
+    adGroupName: string;
+    keywordText: string;
+    matchType: string;
+    targetingType: "KEYWORD" | "SEARCH_TERM";
+    status: string;
+    spend: number;
+    impressions: number;
+    clicks: number;
+    conversions: number;
+    sales: number;
+    qualityScore: number | null;
+    dateWindow: string;
+  }>> {
+    const loginCid = metadata?.loginCustomerId;
+    const rows: Array<any> = [];
+
+    // 1. Targeted Keywords (keyword_view) - All-time & Recent active
+    try {
+      const kwQuery = `
+        SELECT ad_group_criterion.keyword.text, ad_group_criterion.keyword.match_type,
+               ad_group_criterion.status, ad_group_criterion.quality_info.quality_score,
+               campaign.id, campaign.name, ad_group.name,
+               metrics.impressions, metrics.clicks, metrics.cost_micros, metrics.conversions, metrics.conversions_value
+        FROM keyword_view
+        WHERE metrics.impressions > 0
+        ORDER BY metrics.cost_micros DESC
+        LIMIT 250
+      `;
+      const kwRes = await this.executeSearch(accessToken, adAccountId, kwQuery, loginCid);
+      for (const r of kwRes) {
+        const kwText = r.adGroupCriterion?.keyword?.text;
+        if (!kwText) continue;
+        rows.push({
+          campaignId: r.campaign?.id?.toString() || "",
+          campaignName: r.campaign?.name || "Unknown Campaign",
+          adGroupName: r.adGroup?.name || "",
+          keywordText: kwText,
+          matchType: r.adGroupCriterion?.keyword?.matchType || "BROAD",
+          targetingType: "KEYWORD",
+          status: r.adGroupCriterion?.status || "ENABLED",
+          spend: Number(r.metrics?.costMicros || 0) / 1000000,
+          impressions: Number(r.metrics?.impressions || 0),
+          clicks: Number(r.metrics?.clicks || 0),
+          conversions: Number(r.metrics?.conversions || 0),
+          sales: Number(r.metrics?.conversionsValue || 0),
+          qualityScore: r.adGroupCriterion?.qualityInfo?.qualityScore ?? null,
+          dateWindow: "ALL_TIME"
+        });
+      }
+    } catch (e: any) {
+      console.warn("Could not fetch Google keyword_view:", e.message);
+    }
+
+    // 2. Actual Search Terms (search_term_view) over past 365 days
+    try {
+      const end = new Date().toISOString().split("T")[0];
+      const startDt = new Date(Date.now() - 365 * 24 * 60 * 60 * 1000).toISOString().split("T")[0];
+      const stQuery = `
+        SELECT search_term_view.search_term, search_term_view.status,
+               campaign.id, campaign.name, ad_group.name,
+               metrics.impressions, metrics.clicks, metrics.cost_micros, metrics.conversions, metrics.conversions_value
+        FROM search_term_view
+        WHERE segments.date >= '${startDt}' AND segments.date <= '${end}' AND metrics.impressions > 0
+        ORDER BY metrics.cost_micros DESC
+        LIMIT 250
+      `;
+      const stRes = await this.executeSearch(accessToken, adAccountId, stQuery, loginCid);
+      for (const r of stRes) {
+        const term = r.searchTermView?.searchTerm;
+        if (!term) continue;
+        rows.push({
+          campaignId: r.campaign?.id?.toString() || "",
+          campaignName: r.campaign?.name || "Unknown Campaign",
+          adGroupName: r.adGroup?.name || "",
+          keywordText: term,
+          matchType: "SEARCH_TERM",
+          targetingType: "SEARCH_TERM",
+          status: r.searchTermView?.status || "NONE",
+          spend: Number(r.metrics?.costMicros || 0) / 1000000,
+          impressions: Number(r.metrics?.impressions || 0),
+          clicks: Number(r.metrics?.clicks || 0),
+          conversions: Number(r.metrics?.conversions || 0),
+          sales: Number(r.metrics?.conversionsValue || 0),
+          qualityScore: null,
+          dateWindow: "365d"
+        });
+      }
+    } catch (e: any) {
+      console.warn("Could not fetch Google search_term_view:", e.message);
+    }
+
+    return rows;
+  }
+
+  /**
+   * Fetches state & city level performance from geographic_view plus campaign location targeting rules.
+   */
+  async fetchGeoPerformanceAndTargeting(
+    accessToken: string,
+    adAccountId: string,
+    dateRange: DateRange,
+    metadata?: any
+  ): Promise<{
+    regions: Array<{
+      state: string;
+      spend: number;
+      impressions: number;
+      clicks: number;
+      conversions: number;
+      topCities: Array<{ city: string; spend: number; clicks: number; impressions: number; conversions: number; locationType: string }>;
+      campaigns: Array<{ campaignName: string; spend: number; clicks: number; conversions: number }>;
+    }>;
+    locationCriteria: Array<{
+      campaignId: string;
+      campaignName: string;
+      locationName: string;
+      negative: boolean;
+    }>;
+  }> {
+    const loginCid = metadata?.loginCustomerId;
+    const start = dateRange.start.toISOString().split("T")[0];
+    const end = dateRange.end.toISOString().split("T")[0];
+
+    const geoRows = await this.executeSearch(
+      accessToken,
+      adAccountId,
+      `
+        SELECT geographic_view.country_criterion_id, geographic_view.location_type,
+               segments.geo_target_state, segments.geo_target_city,
+               campaign.id, campaign.name,
+               metrics.impressions, metrics.clicks, metrics.cost_micros, metrics.conversions
+        FROM geographic_view
+        WHERE segments.date >= '${start}' AND segments.date <= '${end}' AND metrics.impressions > 0
+        ORDER BY metrics.cost_micros DESC
+        LIMIT 800
+      `,
+      loginCid
+    );
+
+    const critRows = await this.executeSearch(
+      accessToken,
+      adAccountId,
+      `
+        SELECT campaign.id, campaign.name, campaign_criterion.location.geo_target_constant, campaign_criterion.negative
+        FROM campaign_criterion
+        WHERE campaign_criterion.type = 'LOCATION' AND campaign.status = 'ENABLED'
+        LIMIT 200
+      `,
+      loginCid
+    ).catch(() => []);
+
+    const constantsToResolve: string[] = [];
+    for (const r of geoRows) {
+      if (r.segments?.geoTargetState) constantsToResolve.push(r.segments.geoTargetState);
+      if (r.segments?.geoTargetCity) constantsToResolve.push(r.segments.geoTargetCity);
+    }
+    for (const c of critRows) {
+      if (c.campaignCriterion?.location?.geoTargetConstant) {
+        constantsToResolve.push(c.campaignCriterion.location.geoTargetConstant);
+      }
+    }
+
+    const constMap = await this.resolveGeoConstants(accessToken, adAccountId, constantsToResolve, loginCid);
+
+    const stateAgg = new Map<string, {
+      spend: number;
+      impressions: number;
+      clicks: number;
+      conversions: number;
+      cities: Map<string, { spend: number; clicks: number; impressions: number; conversions: number; locationType: string }>;
+      campaigns: Map<string, { spend: number; clicks: number; conversions: number }>;
+    }>();
+
+    for (const r of geoRows) {
+      const stInfo = r.segments?.geoTargetState ? constMap[r.segments.geoTargetState] : null;
+      const ctInfo = r.segments?.geoTargetCity ? constMap[r.segments.geoTargetCity] : null;
+
+      let stateName = stInfo?.name || "";
+      if (!stateName && ctInfo?.canonicalName) {
+        const parts = ctInfo.canonicalName.split(",");
+        if (parts.length >= 2) stateName = parts[parts.length - 2].trim();
+      }
+      if (!stateName) continue;
+      if (stateName === "National Capital Territory of Delhi") stateName = "Delhi";
+
+      const cityName = ctInfo?.name || "";
+      const spend = Number(r.metrics?.costMicros || 0) / 1000000;
+      const impressions = Number(r.metrics?.impressions || 0);
+      const clicks = Number(r.metrics?.clicks || 0);
+      const conversions = Number(r.metrics?.conversions || 0);
+      const campName = r.campaign?.name || "Google Campaign";
+      const locType = r.geographicView?.locationType || "LOCATION_OF_PRESENCE";
+
+      if (!stateAgg.has(stateName)) {
+        stateAgg.set(stateName, {
+          spend: 0,
+          impressions: 0,
+          clicks: 0,
+          conversions: 0,
+          cities: new Map(),
+          campaigns: new Map()
+        });
+      }
+      const st = stateAgg.get(stateName)!;
+      st.spend += spend;
+      st.impressions += impressions;
+      st.clicks += clicks;
+      st.conversions += conversions;
+
+      if (cityName) {
+        const existingCity = st.cities.get(cityName) || { spend: 0, clicks: 0, impressions: 0, conversions: 0, locationType: locType };
+        existingCity.spend += spend;
+        existingCity.clicks += clicks;
+        existingCity.impressions += impressions;
+        existingCity.conversions += conversions;
+        st.cities.set(cityName, existingCity);
+      }
+
+      const existingCamp = st.campaigns.get(campName) || { spend: 0, clicks: 0, conversions: 0 };
+      existingCamp.spend += spend;
+      existingCamp.clicks += clicks;
+      existingCamp.conversions += conversions;
+      st.campaigns.set(campName, existingCamp);
+    }
+
+    const regions = Array.from(stateAgg.entries()).map(([state, d]) => ({
+      state,
+      spend: Math.round(d.spend * 100) / 100,
+      impressions: d.impressions,
+      clicks: d.clicks,
+      conversions: Math.round(d.conversions * 100) / 100,
+      topCities: Array.from(d.cities.entries())
+        .map(([city, c]) => ({
+          city,
+          spend: Math.round(c.spend * 100) / 100,
+          clicks: c.clicks,
+          impressions: c.impressions,
+          conversions: Math.round(c.conversions * 100) / 100,
+          locationType: c.locationType
+        }))
+        .sort((a, b) => b.spend - a.spend)
+        .slice(0, 12),
+      campaigns: Array.from(d.campaigns.entries())
+        .map(([campaignName, c]) => ({
+          campaignName,
+          spend: Math.round(c.spend * 100) / 100,
+          clicks: c.clicks,
+          conversions: Math.round(c.conversions * 100) / 100
+        }))
+        .sort((a, b) => b.spend - a.spend)
+        .slice(0, 6)
+    }));
+
+    const locationCriteria = critRows.map((c: any) => {
+      const geoRes = c.campaignCriterion?.location?.geoTargetConstant || "";
+      return {
+        campaignId: c.campaign?.id?.toString() || "",
+        campaignName: c.campaign?.name || "",
+        locationName: constMap[geoRes]?.canonicalName || geoRes,
+        negative: Boolean(c.campaignCriterion?.negative)
+      };
+    });
+
+    return { regions, locationCriteria };
+  }
 }

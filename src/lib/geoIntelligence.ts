@@ -366,6 +366,12 @@ export interface AggregatedGeoRow {
   recommendedProducts: string[];
   adStrategyTip: string;
   seasonalityNotes: string;
+  googleSpend?: number;
+  googleClicks?: number;
+  googleImpressions?: number;
+  googleConversions?: number;
+  googleTopCities?: Array<{ city: string; spend: number; clicks: number; conversions: number; locationType: string }>;
+  googleCriteriaCount?: number;
 }
 
 export interface GeoReportData {
@@ -379,6 +385,10 @@ export interface GeoReportData {
     totalStatesActive: number;
     selectedTimeRange: string;
     selectedBrand: string;
+    selectedPlatform: "ALL" | "META" | "GOOGLE";
+    googleTotalSpend: number;
+    googleTotalClicks: number;
+    googleTotalConversions: number;
     from?: string;
     to?: string;
     brandCounts: {
@@ -483,14 +493,15 @@ export function invalidateGeoReportCache() {
 export async function getGeographicalReport(
   timeRange: "all" | "90d" | "30d" | "7d" | "custom" = "all",
   brandFilter: string = "ALL",
-  customRange?: { from?: Date; to?: Date }
+  customRange?: { from?: Date; to?: Date },
+  platformFilter: "ALL" | "META" | "GOOGLE" = "ALL"
 ): Promise<GeoReportData> {
   const customStart = customRange?.from;
   const customEnd = customRange?.to;
 
   const cacheKey = customStart
-    ? `geo_custom_${customStart.toISOString()}_${customEnd?.toISOString()}_${brandFilter}`
-    : `geo_${timeRange}_${brandFilter}`;
+    ? `geo_custom_${customStart.toISOString()}_${customEnd?.toISOString()}_${brandFilter}_${platformFilter}`
+    : `geo_${timeRange}_${brandFilter}_${platformFilter}`;
   const nowMs = Date.now();
   const cached = geoReportCache.get(cacheKey);
   if (cached && nowMs < cached.expiresAt) {
@@ -507,18 +518,25 @@ export async function getGeographicalReport(
     targetDate = diffDays > 60 ? new Date("2026-07-01T00:00:00.000Z") : new Date("2026-10-01T00:00:00.000Z");
   }
 
+  const platformWhere = platformFilter !== "ALL" ? { adConnection: { platform: platformFilter } } : {};
+
   // Fetch metrics matching date
   let metrics = await prisma.geoMetric.findMany({
-    where: { date: targetDate }
+    where: { date: targetDate, ...platformWhere },
+    include: { adConnection: { select: { platform: true } } }
   });
 
   // If no metrics for specific preset, fallback to all metrics
   if (metrics.length === 0) {
     metrics = await prisma.geoMetric.findMany({
-      where: { date: new Date("2020-01-01T00:00:00.000Z") }
+      where: { date: new Date("2020-01-01T00:00:00.000Z"), ...platformWhere },
+      include: { adConnection: { select: { platform: true } } }
     });
     if (metrics.length === 0) {
-      metrics = await prisma.geoMetric.findMany();
+      metrics = await prisma.geoMetric.findMany({
+        where: platformWhere,
+        include: { adConnection: { select: { platform: true } } }
+      });
     }
   }
 
@@ -629,23 +647,65 @@ export async function getGeographicalReport(
     ? (livePeriodSpend / rawSnapshotSpend)
     : 1.0;
 
-  // Aggregate by state
-  const stateMap: Record<string, { spend: number; leads: number }> = {};
+  // Aggregate by state (combining Meta & Google cleanly)
+  const stateMap: Record<string, {
+    spend: number;
+    leads: number;
+    googleSpend: number;
+    googleClicks: number;
+    googleImpressions: number;
+    googleConversions: number;
+    googleTopCities: Array<{ city: string; spend: number; clicks: number; conversions: number; locationType: string }>;
+    googleCriteriaCount: number;
+  }> = {};
   let totalSpend = 0;
   let totalMetaLeads = 0;
+  let googleTotalSpend = 0;
+  let googleTotalClicks = 0;
+  let googleTotalConversions = 0;
 
   for (const m of metrics) {
     const s = m.region;
     if (!stateMap[s]) {
-      stateMap[s] = { spend: 0, leads: 0 };
+      stateMap[s] = {
+        spend: 0,
+        leads: 0,
+        googleSpend: 0,
+        googleClicks: 0,
+        googleImpressions: 0,
+        googleConversions: 0,
+        googleTopCities: [],
+        googleCriteriaCount: 0
+      };
     }
-    const spend = Number(m.spend) * multiplier * timeScale;
-    const leads = Math.round((m.firstReplies + m.leads + m.conversations) * multiplier * timeScale);
+    const isGoogle = m.adConnection?.platform === "GOOGLE";
+    const raw = (m.rawResponse as any) || {};
+    const spend = Number(m.spend) * multiplier * (isGoogle ? 1 : timeScale);
+    const convExact = isGoogle ? Number(raw.conversionsExact ?? m.leads ?? 0) * multiplier : 0;
+    const leads = isGoogle
+      ? Math.round(convExact)
+      : Math.round((m.firstReplies + m.leads + m.conversations) * multiplier * timeScale);
 
     stateMap[s].spend += spend;
     stateMap[s].leads += leads;
     totalSpend += spend;
     totalMetaLeads += leads;
+
+    if (isGoogle) {
+      stateMap[s].googleSpend += spend;
+      stateMap[s].googleClicks += m.clicks;
+      stateMap[s].googleImpressions += m.impressions;
+      stateMap[s].googleConversions += convExact;
+      if (Array.isArray(raw.topCities)) {
+        stateMap[s].googleTopCities.push(...raw.topCities);
+      }
+      if (Array.isArray(raw.locationCriteria)) {
+        stateMap[s].googleCriteriaCount += raw.locationCriteria.length;
+      }
+      googleTotalSpend += spend;
+      googleTotalClicks += m.clicks;
+      googleTotalConversions += convExact;
+    }
   }
 
   // Build state rows
@@ -703,7 +763,13 @@ export async function getGeographicalReport(
         topDistricts: intel.topDistricts,
         recommendedProducts: getFilteredBrandProducts(brandFilter, intel.recommendedProducts),
         adStrategyTip: getFilteredBrandTip(brandFilter, intel.adStrategyTip),
-        seasonalityNotes: intel.seasonalityNotes
+        seasonalityNotes: intel.seasonalityNotes,
+        googleSpend: Math.round(data.googleSpend),
+        googleClicks: data.googleClicks,
+        googleImpressions: data.googleImpressions,
+        googleConversions: Math.round(data.googleConversions * 10) / 10,
+        googleTopCities: data.googleTopCities.slice(0, 6),
+        googleCriteriaCount: data.googleCriteriaCount
       };
     })
     .sort((a, b) => b.leads - a.leads);
@@ -741,6 +807,10 @@ export async function getGeographicalReport(
       totalStatesActive: states.length,
       selectedTimeRange: timeRange,
       selectedBrand: brandFilter,
+      selectedPlatform: platformFilter,
+      googleTotalSpend: Math.round(googleTotalSpend),
+      googleTotalClicks,
+      googleTotalConversions: Math.round(googleTotalConversions * 10) / 10,
       from: customStart ? customStart.toISOString().split("T")[0] : undefined,
       to: customEnd ? customEnd.toISOString().split("T")[0] : undefined,
       brandCounts: {

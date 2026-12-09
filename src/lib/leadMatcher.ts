@@ -159,6 +159,7 @@ export function matchLeadToAdSet(
     campaign: {
       name: string;
       products?: string[];
+      adConnection?: { platform?: string } | null;
       brand: { id: string; name: string } | null;
     };
   }>
@@ -172,11 +173,20 @@ export function matchLeadToAdSet(
   }
 
   const lower = text.toLowerCase();
+  const isMetaSource = meta.platform === "Facebook Ad" || meta.platform === "Instagram Ad";
+  const isAmazonText = lower.includes("amazon") || lower.includes("amzn.in");
+  const candidateAdSets = isMetaSource
+    ? adSets.filter(a => !a.campaign?.adConnection?.platform || a.campaign.adConnection.platform === "META")
+    : isAmazonText
+    ? adSets.filter(a => a.campaign?.adConnection?.platform === "AMAZON")
+    : adSets;
+  const pool = candidateAdSets.length > 0 ? candidateAdSets : adSets;
+
   let matchedAdSet: (typeof adSets)[0] | undefined;
 
   // 1. Precise match: Brand + Product
   if (meta.brand && meta.product) {
-    matchedAdSet = adSets.find(a => {
+    matchedAdSet = pool.find(a => {
       const brandMatch = a.campaign?.brand?.name === meta.brand;
       if (!brandMatch) return false;
 
@@ -194,7 +204,7 @@ export function matchLeadToAdSet(
 
   // 2. Match by Product across any campaign of that brand
   if (!matchedAdSet && meta.product) {
-    matchedAdSet = adSets.find(a => {
+    matchedAdSet = pool.find(a => {
       const adSetName = a.name.toLowerCase();
       const campName = a.campaign?.name?.toLowerCase() || "";
       const prodLower = meta.product!.toLowerCase();
@@ -210,13 +220,13 @@ export function matchLeadToAdSet(
   // 3. Fallback: Match by Brand to active Messaging or Sales ad set
   if (!matchedAdSet && meta.brand) {
     matchedAdSet =
-      adSets.find(a => {
+      pool.find(a => {
         const brandMatch = a.campaign?.brand?.name === meta.brand;
         if (!brandMatch) return false;
         const name = (a.name + " " + a.campaign?.name).toLowerCase();
         return name.includes("whats app") || name.includes("sales") || name.includes("max");
       }) ||
-      adSets.find(a => a.campaign?.brand?.name === meta.brand);
+      pool.find(a => a.campaign?.brand?.name === meta.brand);
   }
 
   return {

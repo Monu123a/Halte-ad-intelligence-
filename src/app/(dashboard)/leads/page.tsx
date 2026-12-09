@@ -19,6 +19,7 @@ async function getCachedAdSets() {
       campaign: {
         select: {
           name: true,
+          adConnection: { select: { platform: true } },
           brand: { select: { name: true } }
         }
       }

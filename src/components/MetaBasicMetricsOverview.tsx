@@ -7,6 +7,8 @@ import { MetaBasicMetricsReport, StateBasicMetric } from "@/lib/metaBasicMetrics
 import { GoogleBasicMetricsReport } from "@/lib/googleMetrics";
 import { AmazonBasicMetricsReport } from "@/lib/amazonMetrics";
 import { SyncTimelineOverview } from "@/lib/services";
+import type { KeywordIntelligencePayload } from "@/lib/keywordIntelligence";
+import { KeywordGeoResearchPanel } from "@/components/KeywordGeoResearchPanel";
 import {
   Globe,
   MapPin,
@@ -43,7 +45,8 @@ export function MetaBasicMetricsOverview({
   amazonData,
   initialTimeRange = "30d",
   initialPlatform = "META",
-  syncTimeline
+  syncTimeline,
+  keywordIntel
 }: {
   data: MetaBasicMetricsReport;
   googleData?: GoogleBasicMetricsReport;
@@ -51,6 +54,7 @@ export function MetaBasicMetricsOverview({
   initialTimeRange?: string;
   initialPlatform?: "META" | "GOOGLE" | "AMAZON";
   syncTimeline?: SyncTimelineOverview;
+  keywordIntel?: KeywordIntelligencePayload;
 }) {
   const router = useRouter();
   const searchParams = useSearchParams();
@@ -1020,6 +1024,8 @@ export function MetaBasicMetricsOverview({
                     </div>
                   );
                 })()}
+
+                <KeywordGeoResearchPanel platform="GOOGLE" data={keywordIntel} />
               </>
             );
           })()}
@@ -1431,6 +1437,8 @@ export function MetaBasicMetricsOverview({
                       </table>
                     </div>
                   </div>
+
+                  <KeywordGeoResearchPanel platform="AMAZON" data={keywordIntel} />
                 </>
               );
             })()
