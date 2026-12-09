@@ -418,7 +418,7 @@ export class GoogleAdsConnector implements AdPlatformConnector {
       clicks: number;
       conversions: number;
       topCities: Array<{ city: string; spend: number; clicks: number; impressions: number; conversions: number; locationType: string }>;
-      campaigns: Array<{ campaignName: string; spend: number; clicks: number; conversions: number }>;
+      campaigns: Array<{ campaignName: string; spend: number; impressions: number; clicks: number; ctr: number; conversions: number }>;
     }>;
     locationCriteria: Array<{
       campaignId: string;
@@ -478,7 +478,7 @@ export class GoogleAdsConnector implements AdPlatformConnector {
       clicks: number;
       conversions: number;
       cities: Map<string, { spend: number; clicks: number; impressions: number; conversions: number; locationType: string }>;
-      campaigns: Map<string, { spend: number; clicks: number; conversions: number }>;
+      campaigns: Map<string, { spend: number; impressions: number; clicks: number; conversions: number }>;
     }>();
 
     for (const r of geoRows) {
@@ -526,8 +526,9 @@ export class GoogleAdsConnector implements AdPlatformConnector {
         st.cities.set(cityName, existingCity);
       }
 
-      const existingCamp = st.campaigns.get(campName) || { spend: 0, clicks: 0, conversions: 0 };
+      const existingCamp = st.campaigns.get(campName) || { spend: 0, impressions: 0, clicks: 0, conversions: 0 };
       existingCamp.spend += spend;
+      existingCamp.impressions += impressions;
       existingCamp.clicks += clicks;
       existingCamp.conversions += conversions;
       st.campaigns.set(campName, existingCamp);
@@ -554,11 +555,13 @@ export class GoogleAdsConnector implements AdPlatformConnector {
         .map(([campaignName, c]) => ({
           campaignName,
           spend: Math.round(c.spend * 100) / 100,
+          impressions: c.impressions,
           clicks: c.clicks,
+          ctr: c.impressions > 0 ? Math.round((c.clicks / c.impressions) * 10000) / 100 : 0,
           conversions: Math.round(c.conversions * 100) / 100
         }))
         .sort((a, b) => b.spend - a.spend)
-        .slice(0, 6)
+        .slice(0, 12)
     }));
 
     const locationCriteria = critRows.map((c: any) => {

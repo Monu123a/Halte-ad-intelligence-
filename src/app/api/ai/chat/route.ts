@@ -4,6 +4,7 @@ import { getMetaOverviewMetrics } from "@/lib/metaBasicMetrics";
 import { getGoogleOverviewMetrics } from "@/lib/googleMetrics";
 import { getAmazonOverviewMetrics } from "@/lib/amazonMetrics";
 import { getStoreMetricsSummary, runSafeStoreQuery } from "@/lib/halteStoreDb";
+import { getKeywordIntelligenceData } from "@/lib/keywordIntelligence";
 
 import { getGeminiApiKey } from "@/lib/geminiKey";
 import { getSession } from "@/lib/auth";
@@ -57,6 +58,14 @@ async function runSafeAdsQuery(sql: string): Promise<any[]> {
   clean = clean.replace(/\bjoin\s+DailyMetric\b/gi, 'JOIN "DailyMetric"');
   clean = clean.replace(/\bfrom\s+GeoMetric\b/gi, 'FROM "GeoMetric"');
   clean = clean.replace(/\bjoin\s+GeoMetric\b/gi, 'JOIN "GeoMetric"');
+  clean = clean.replace(/\bfrom\s+KeywordMetric\b/gi, 'FROM "KeywordMetric"');
+  clean = clean.replace(/\bjoin\s+KeywordMetric\b/gi, 'JOIN "KeywordMetric"');
+  clean = clean.replace(/\bfrom\s+AdConnection\b/gi, 'FROM "AdConnection"');
+  clean = clean.replace(/\bjoin\s+AdConnection\b/gi, 'JOIN "AdConnection"');
+  clean = clean.replace(/\bfrom\s+Brand\b/gi, 'FROM "Brand"');
+  clean = clean.replace(/\bjoin\s+Brand\b/gi, 'JOIN "Brand"');
+  clean = clean.replace(/\bfrom\s+WebsiteAnalytics\b/gi, 'FROM "WebsiteAnalytics"');
+  clean = clean.replace(/\bjoin\s+WebsiteAnalytics\b/gi, 'JOIN "WebsiteAnalytics"');
   clean = clean.replace(/\bfrom\s+Lead\b/gi, 'FROM "Lead"');
   clean = clean.replace(/\bjoin\s+Lead\b/gi, 'JOIN "Lead"');
 
@@ -141,8 +150,8 @@ export async function POST(req: Request) {
       });
     }
 
-    // Pull live business context across all ad networks, Halte store DB, and website telemetry in parallel
-    const [metaData, googleData, amazonData, storeData, cartStats, webStats] = await Promise.all([
+    // Pull live business context across all ad networks, Halte store DB, keyword/geo intel, and website telemetry in parallel
+    const [metaData, googleData, amazonData, storeData, cartStats, webStats, kwIntel] = await Promise.all([
       getMetaOverviewMetrics().catch(() => null),
       getGoogleOverviewMetrics().catch(() => null),
       getAmazonOverviewMetrics().catch(() => null),
@@ -151,7 +160,8 @@ export async function POST(req: Request) {
         _count: true,
         _sum: { cartValue: true }
       }).catch(() => null),
-      prisma.websiteAnalytics.count().catch(() => 0)
+      prisma.websiteAnalytics.count().catch(() => 0),
+      getKeywordIntelligenceData().catch(() => null)
     ]);
 
     const meta30 = (metaData as any)?.["30d"] || {};
@@ -212,7 +222,49 @@ You are fine-tuned specifically for Halte's exact product lines, business models
     WHERE c."platformCampaignId" = '<ID>' OR a."platformAdSetId" = '<ID>' OR c.name ILIKE '%<keyword>%'
     GROUP BY c.name, c."platformCampaignId", c.objective, c.region, a.name, a."platformAdSetId";
   - NEVER query DailyMetric."adSetId" = '<numeric Meta ID>' directly because DailyMetric."adSetId" is an internal database cuid, whereas user IDs are Meta platform IDs!
-  - If a user asks for states or regional breakdown for a campaign, query "GeoMetric" table or use regional data from the connected account.
+  - NEVER reference "adSetId" on "GeoMetric"! "GeoMetric" ONLY connects to "AdConnection", NOT "AdSet" or "Campaign"!
+
+=== GEOGRAPHICAL ("GeoMetric") & KEYWORD ("KeywordMetric") QUERY RULES ===
+* In "GeoMetric" table (State & City Geo Telemetry for META and GOOGLE):
+  - Columns: id, "adConnectionId", region (State name e.g. 'Karnataka', 'Uttar Pradesh', 'Maharashtra'), country, date, spend, impressions, clicks, leads, "firstReplies", conversations, "rawResponse" (JSONB).
+  - Snapshot dates: date = '2020-01-01' (All-time total), date = '2026-07-01' (90d), date = '2026-10-01' (30d). ALWAYS filter g.date = '2020-01-01' (unless user asks for 30d/90d) so snapshots are NOT summed multiple times!
+  - ALWAYS join "AdConnection" conn ON g."adConnectionId" = conn.id to filter conn.platform ('GOOGLE' or 'META').
+  - NEVER write gm."adSetId" or gm."campaignId" — those columns DO NOT exist on "GeoMetric"!
+  - For Google Ads per-state CTR/Clicks/Conversions across all campaigns:
+    SELECT g.region AS state, ROUND(g.spend::numeric, 2) AS spend, g.impressions, g.clicks,
+           ROUND((g.clicks::numeric / NULLIF(g.impressions, 0) * 100), 2) AS ctr_pct,
+           ROUND((g.spend::numeric / NULLIF(g.clicks, 0)), 2) AS cpc,
+           COALESCE((g."rawResponse"->>'conversionsExact')::numeric, g.leads) AS conversions
+    FROM "GeoMetric" g JOIN "AdConnection" conn ON g."adConnectionId" = conn.id
+    WHERE conn.platform = 'GOOGLE' AND g.date = '2020-01-01' ORDER BY ctr_pct DESC;
+  - For brand/campaign-specific Google Geo questions (e.g. "which state has high CTR for BKR in Google Ads" or "top cities for Gardena in Google"):
+    "GeoMetric"."rawResponse"::jsonb stores "campaigns" array [{campaignName, spend, impressions, clicks, ctr, conversions}] and "topCities" array [{city, spend, clicks, impressions, conversions, locationType}]!
+    Example for BKR Google Ads by State:
+    SELECT g.region AS state, c->>'campaignName' AS campaign_name,
+           ROUND(SUM((c->>'spend')::numeric), 2) AS spend,
+           SUM(COALESCE((c->>'impressions')::int, 0)) AS impressions,
+           SUM((c->>'clicks')::int) AS clicks,
+           ROUND((SUM((c->>'clicks')::numeric) / NULLIF(SUM(COALESCE((c->>'impressions')::int, 0)), 0) * 100), 2) AS ctr_pct,
+           SUM((c->>'conversions')::numeric) AS conversions
+    FROM "GeoMetric" g
+    JOIN "AdConnection" conn ON g."adConnectionId" = conn.id
+    CROSS JOIN LATERAL jsonb_array_elements(g."rawResponse"::jsonb->'campaigns') c
+    WHERE conn.platform = 'GOOGLE' AND g.date = '2020-01-01' AND c->>'campaignName' ILIKE '%BKR%'
+    GROUP BY g.region, c->>'campaignName'
+    ORDER BY ctr_pct DESC NULLS LAST, clicks DESC;
+  - Example for Top Cities in Google Ads:
+    SELECT g.region AS state, city->>'city' AS city, (city->>'spend')::numeric AS spend, (city->>'clicks')::int AS clicks,
+           (city->>'impressions')::int AS impressions, (city->>'conversions')::numeric AS conversions
+    FROM "GeoMetric" g JOIN "AdConnection" conn ON g."adConnectionId" = conn.id
+    CROSS JOIN LATERAL jsonb_array_elements(g."rawResponse"::jsonb->'topCities') city
+    WHERE conn.platform = 'GOOGLE' AND g.date = '2020-01-01'
+    ORDER BY spend DESC;
+
+* In "KeywordMetric" table (Google & Amazon Keywords + Search Terms):
+  - Columns: id, "adConnectionId", platform ('GOOGLE' | 'AMAZON'), "campaignId", "campaignName", "adGroupName", "keywordText", "matchType", "targetingType" ('KEYWORD' | 'SEARCH_TERM'), status, brand, spend, impressions, clicks, conversions, sales, orders, ctr, cpc, acos, roas, "qualityScore", "dateWindow".
+  - Example for top keywords / wasted search terms:
+    SELECT "keywordText", "matchType", "targetingType", "campaignName", brand, ROUND(spend::numeric, 2) AS spend, impressions, clicks, ctr, cpc, conversions, sales, roas
+    FROM "KeywordMetric" WHERE platform = 'GOOGLE' ORDER BY spend DESC;
   - DO NOT fall back to general account lifetime summary when a user asks about a specific campaign ID! Extract and present the exact campaign performance.
 
 === POSTGRESQL & JSONB SCHEMA CRITICAL QUERIES ===
@@ -307,11 +359,14 @@ ${(storeData?.recentCustomers || []).slice(0, 3).map((c: any) => `  - ${c.name} 
   - Search Impression Share Lost to Daily Budget: ${google30.avgLostBudget || 19.5}%
   - Search Impression Share Lost to Ad Rank: ${google30.avgLostRank || 66}%
   - Heavily Constrained Campaign: ${google30.campaigns?.[0]?.name || "Gardena_P.Max_All_IN"} (lost ${google30.campaigns?.[0]?.avgLostBudget || 0}% impression share to budget limits)
+  - Live Keywords Tracked: ${kwIntel?.google.targetedKeywords.length || 0} keywords & ${kwIntel?.google.searchTerms.length || 0} search terms (${kwIntel?.google.wastedSearchTerms.length || 0} flagged for negative exclusion)
+  - Top Google Geo States (Historical): ${(kwIntel?.google.geoBreakdown || []).slice(0, 5).map((g) => `${g.state} (₹${Math.round(g.spend).toLocaleString("en-IN")}, ${g.ctr}% CTR, ${g.conversions} conv)`).join(" | ") || "Karnataka, Uttar Pradesh, Maharashtra"}
 
 * Amazon Ads (India Sponsored Products):
   - 30-Day: ₹${(amazon30.spend || 0).toLocaleString("en-IN")} spend · ₹${(amazon30.sales || 0).toLocaleString("en-IN")} sales · ${amazon30.roas || 3.87}x ROAS · ${amazon30.acos || 25.8}% ACOS
   - 90-Day: ₹${(amazon90.spend || 0).toLocaleString("en-IN")} spend · ₹${(amazon90.sales || 0).toLocaleString("en-IN")} sales
   - Top Converting Campaign: ${amazon30.campaigns?.[0]?.name || "KTK Gardena Manual SP"}
+  - Targeting Mix: ${(kwIntel?.amazon.strategyBreakdown || []).map((s) => `${s.strategy}: ₹${s.spend.toLocaleString("en-IN")} spend -> ₹${s.sales.toLocaleString("en-IN")} sales (${s.roas ?? 0}x ROAS)`).join(" | ")}
   - Attribution Note: Amazon Sponsored Ads reports attributed gross revenue (₹${(amazon30.sales || 0).toLocaleString("en-IN")}). The actual customer order count (${storeData?.totalOrders?.toLocaleString() || "29,484"} orders) is tracked and fulfilled in the Halte Core Store Database.
 
 === HOW TO ANSWER & ACCESS DEEP DATA ===
@@ -345,7 +400,7 @@ ${(storeData?.recentCustomers || []).slice(0, 3).map((c: any) => `  - ${c.name} 
           },
           {
             name: "query_ads_and_telemetry_database",
-            description: "Executes a safe read-only SELECT query on the Halte Ad Intelligence & Telemetry Database. Tables available: 'AbandonedCart' (id, customerName, customerEmail, customerPhone, phoneRaw, city, state, zipCode, cartValue, itemCount, items, status, createdAt) -> USE THIS FOR ABANDONED CARTS PHONE/EMAIL LOOKUP (e.g. SELECT * FROM \"AbandonedCart\" WHERE \"customerPhone\" LIKE '%9660253109%' OR \"customerEmail\" ILIKE '%...%'); 'Lead' (id, phone, senderName, messageText, tag, brand, receivingChannel, createdAt) -> USE THIS FOR INBOUND WHATSAPP & INSTAGRAM LEADS PHONE/CUSTOMER LOOKUP (e.g. SELECT * FROM \"Lead\" WHERE phone LIKE '%...%'); 'WebsiteAnalytics' (id, pagePath, pageTitle, brand, referrer, deviceType, timeSpentSec, maxScrollPct, clicksCount, isExit, createdAt); 'DailyMetric' (id, adSetId, date, spend, impressions, clicks, rawResponse); 'Campaign' (id, name, objective, format, region, products).",
+            description: "Executes a safe read-only SELECT query on the Halte Ad Intelligence & Telemetry Database. Tables available: 'GeoMetric' (id, \"adConnectionId\", region, country, date, spend, impressions, clicks, leads, \"firstReplies\", conversations, \"rawResponse\") -> Join \"AdConnection\" conn ON \"GeoMetric\".\"adConnectionId\" = conn.id (NEVER use \"adSetId\" on GeoMetric!); for Google brand/city details inspect \"rawResponse\"::jsonb->'campaigns' and 'topCities'; 'KeywordMetric' (id, \"adConnectionId\", platform, \"campaignId\", \"campaignName\", \"adGroupName\", \"keywordText\", \"matchType\", \"targetingType\", status, brand, spend, impressions, clicks, conversions, sales, orders, ctr, cpc, acos, roas, \"qualityScore\", \"dateWindow\"); 'AdConnection' (id, platform, \"platformAccountId\", label, status, \"lastSyncedAt\"); 'Campaign' (id, \"adConnectionId\", name, objective, format, region, products); 'AdSet' (id, \"campaignId\", \"platformAdSetId\", name); 'DailyMetric' (id, \"adSetId\", date, spend, impressions, clicks, \"rawResponse\"); 'AbandonedCart' (id, \"customerName\", \"customerEmail\", \"customerPhone\", \"phoneRaw\", city, state, \"zipCode\", \"cartValue\", \"itemCount\", items, status, \"cartUpdatedAt\"); 'Lead' (id, \"adSetId\", \"contactRef\", \"phoneRaw\", instance, platform, \"accountName\", \"messageText\", \"messagesCount\", tag, \"createdAt\"); 'WebsiteAnalytics' (id, \"pagePath\", \"pageTitle\", brand, referrer, \"deviceType\", \"timeSpentSec\", \"maxScrollPct\", \"clicksCount\", \"isExit\", \"createdAt\").",
             parameters: {
               type: "OBJECT",
               properties: {
@@ -454,66 +509,72 @@ ${(storeData?.recentCustomers || []).slice(0, 3).map((c: any) => `  - ${c.name} 
       throw new Error(`Gemini Error: ${lastError.substring(0, 300)}`);
     };
 
-    // First Turn: Send user question and tools
-    const geminiData1 = await executeGeminiCall(contents, true);
-    const candidate1 = geminiData1.candidates?.[0]?.content;
-    const functionCall = candidate1?.parts?.find((p: any) => p.functionCall)?.functionCall;
+    // Up to 2 tool-call rounds so SQL errors automatically self-correct
+    let geminiData = await executeGeminiCall(contents, true);
+    let candidate = geminiData.candidates?.[0]?.content;
+    let functionCall = candidate?.parts?.find((p: any) => p.functionCall)?.functionCall;
 
-    let finalReply = extractGeminiText(geminiData1.candidates?.[0]);
+    let finalReply = extractGeminiText(geminiData.candidates?.[0]);
+    let lastQueryResult: any[] = [];
+    let lastQueryError: string | null = null;
 
-    // If Gemini requested database data via Function Calling, execute query and perform Second Turn
-    if (functionCall) {
+    for (let round = 0; round < 2 && functionCall; round++) {
       const toolName = functionCall.name;
       const requestedSql = functionCall.args?.sql || "";
-      let queryResult: any[] = [];
-      let queryError = null;
+      lastQueryResult = [];
+      lastQueryError = null;
 
       try {
         if (toolName === "query_store_database") {
-          queryResult = await runSafeStoreQuery(requestedSql);
+          lastQueryResult = await runSafeStoreQuery(requestedSql);
         } else if (toolName === "query_ads_and_telemetry_database") {
-          queryResult = await runSafeAdsQuery(requestedSql);
+          lastQueryResult = await runSafeAdsQuery(requestedSql);
         }
       } catch (err: any) {
-        queryError = err.message;
+        lastQueryError = err.message;
       }
 
-      // Append assistant's function call turn
-      contents.push(candidate1);
-
-      // Append tool execution result back to Gemini
+      contents.push(candidate);
       contents.push({
         role: "user",
         parts: [
           {
             functionResponse: {
               name: toolName,
-              response: queryError ? { error: queryError } : { rows: queryResult, count: queryResult.length },
+              response: lastQueryError
+                ? { error: lastQueryError, hint: "Fix column/table names using the exact schema in your instructions and call the tool again." }
+                : { rows: lastQueryResult, count: lastQueryResult.length },
               ...(functionCall.id ? { id: functionCall.id } : {})
             }
           }
         ]
       });
 
-      // Second Turn: Gemini synthesizes the real database rows into the final answer
+      const allowRetryTools = Boolean(lastQueryError && round === 0);
       try {
-        const geminiData2 = await executeGeminiCall(contents, false);
-        const turn2Text = extractGeminiText(geminiData2.candidates?.[0]);
-        if (turn2Text) {
-          finalReply = turn2Text;
+        geminiData = await executeGeminiCall(contents, allowRetryTools);
+        candidate = geminiData.candidates?.[0]?.content;
+        const nextCall = candidate?.parts?.find((p: any) => p.functionCall)?.functionCall;
+        if (nextCall && allowRetryTools) {
+          functionCall = nextCall;
+          continue;
+        }
+        const turnText = extractGeminiText(geminiData.candidates?.[0]);
+        if (turnText) {
+          finalReply = turnText;
         }
       } catch (synthErr: any) {
         console.warn("[AI Chat Second Turn Warning]:", synthErr.message);
       }
+      break;
+    }
 
-      // Robust fallback: if Gemini synthesis was empty, format the real data rows directly
-      if (!finalReply && queryResult && queryResult.length > 0) {
-        finalReply = `### Live Order Records Extracted from Store Database (${queryResult.length} orders found)\n\n` +
-          formatRowsToMarkdown(queryResult) +
-          `\n\n*Note: Data extracted directly from live production database on ${todayStr}.*`;
-      } else if (!finalReply && queryError) {
-        finalReply = `⚠️ Could not complete query due to database error: ${queryError}`;
-      }
+    if (!finalReply && lastQueryResult && lastQueryResult.length > 0) {
+      finalReply = `### Live Records Extracted from Database (${lastQueryResult.length} rows found)\n\n` +
+        formatRowsToMarkdown(lastQueryResult) +
+        `\n\n*Note: Data extracted directly from live production database on ${todayStr}.*`;
+    } else if (!finalReply && lastQueryError) {
+      finalReply = `⚠️ Could not complete query due to database error: ${lastQueryError}`;
     }
 
     if (!finalReply) {
