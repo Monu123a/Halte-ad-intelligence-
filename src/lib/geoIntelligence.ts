@@ -355,6 +355,10 @@ export interface AggregatedGeoRow {
   zone: string;
   isIndianState: boolean;
   spend: number;
+  impressions: number;
+  clicks: number;
+  ctr: number;
+  cpc: number;
   leads: number;
   whatsAppLeads: number;
   totalInboundDemand: number;
@@ -650,6 +654,8 @@ export async function getGeographicalReport(
   // Aggregate by state (combining Meta & Google cleanly)
   const stateMap: Record<string, {
     spend: number;
+    impressions: number;
+    clicks: number;
     leads: number;
     googleSpend: number;
     googleClicks: number;
@@ -669,6 +675,8 @@ export async function getGeographicalReport(
     if (!stateMap[s]) {
       stateMap[s] = {
         spend: 0,
+        impressions: 0,
+        clicks: 0,
         leads: 0,
         googleSpend: 0,
         googleClicks: 0,
@@ -680,13 +688,18 @@ export async function getGeographicalReport(
     }
     const isGoogle = m.adConnection?.platform === "GOOGLE";
     const raw = (m.rawResponse as any) || {};
-    const spend = Number(m.spend) * multiplier * (isGoogle ? 1 : timeScale);
+    const scaleFactor = multiplier * (isGoogle ? 1 : timeScale);
+    const spend = Number(m.spend) * scaleFactor;
+    const impressions = Math.round(m.impressions * scaleFactor);
+    const clicks = Math.round(m.clicks * scaleFactor);
     const convExact = isGoogle ? Number(raw.conversionsExact ?? m.leads ?? 0) * multiplier : 0;
     const leads = isGoogle
       ? Math.round(convExact)
-      : Math.round((m.firstReplies + m.leads + m.conversations) * multiplier * timeScale);
+      : Math.round((m.firstReplies + m.leads + m.conversations) * scaleFactor);
 
     stateMap[s].spend += spend;
+    stateMap[s].impressions += impressions;
+    stateMap[s].clicks += clicks;
     stateMap[s].leads += leads;
     totalSpend += spend;
     totalMetaLeads += leads;
@@ -748,11 +761,18 @@ export async function getGeographicalReport(
         cplColor = "text-stone-700 bg-stone-100 border-stone-200";
       }
 
+      const ctr = data.impressions > 0 ? Math.round((data.clicks / data.impressions) * 10000) / 100 : 0;
+      const cpc = data.clicks > 0 ? Math.round((data.spend / data.clicks) * 100) / 100 : 0;
+
       return {
         state,
         zone: intel.zone,
         isIndianState,
         spend: Math.round(data.spend),
+        impressions: data.impressions,
+        clicks: data.clicks,
+        ctr,
+        cpc,
         leads: data.leads,
         whatsAppLeads: whatsAppCount,
         totalInboundDemand,

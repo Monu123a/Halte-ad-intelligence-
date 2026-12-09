@@ -9,6 +9,7 @@ import { AmazonBasicMetricsReport } from "@/lib/amazonMetrics";
 import { SyncTimelineOverview } from "@/lib/services";
 import type { KeywordIntelligencePayload } from "@/lib/keywordIntelligence";
 import { KeywordGeoResearchPanel } from "@/components/KeywordGeoResearchPanel";
+import { formatCitiesForMetaBulkUpload } from "@/lib/metaBulkLocations";
 import {
   Globe,
   MapPin,
@@ -403,7 +404,7 @@ export function MetaBasicMetricsOverview({
     : null;
 
   const copyToClipboard = (stateName: string, districts: string[]) => {
-    const text = districts.join(", ");
+    const text = formatCitiesForMetaBulkUpload(stateName, districts);
     navigator.clipboard.writeText(text);
     setCopiedState(stateName);
     setTimeout(() => setCopiedState(null), 2200);
@@ -1860,7 +1861,7 @@ export function MetaBasicMetricsOverview({
                     ) : (
                       <>
                         <Copy className="w-3.5 h-3.5 text-ink-soft" />
-                        <span>Copy Districts for Ads Manager</span>
+                        <span>Copy Bulk Cities for Meta</span>
                       </>
                     )}
                   </button>

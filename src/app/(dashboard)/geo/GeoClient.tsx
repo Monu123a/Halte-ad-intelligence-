@@ -4,6 +4,8 @@ import { useState, useEffect } from "react";
 import { useRouter } from "next/navigation";
 import { GeoReportData, AggregatedGeoRow } from "@/lib/geoIntelligence";
 import { DateRangeSelector } from "@/components/DateRangeSelector";
+import { IndiaGeoMap } from "@/components/IndiaGeoMap";
+import { formatCitiesForMetaBulkUpload, extractMetaBulkCities } from "@/lib/metaBulkLocations";
 import {
   MapPin,
   Copy,
@@ -123,9 +125,17 @@ export function GeoClient({ initialData }: { initialData: GeoReportData }) {
   };
 
   const copyToClipboard = (stateName: string, districts: string[]) => {
-    const text = districts.join(", ");
+    const text = formatCitiesForMetaBulkUpload(stateName, districts);
     navigator.clipboard.writeText(text);
     setCopiedState(stateName);
+    setTimeout(() => setCopiedState(null), 2200);
+  };
+
+  const copyAllFilteredCities = () => {
+    const lines = filteredStates.flatMap((s) => extractMetaBulkCities(s.state, s.topDistricts));
+    const uniqueLines = Array.from(new Set(lines));
+    navigator.clipboard.writeText(uniqueLines.join("\n"));
+    setCopiedState("__ALL__");
     setTimeout(() => setCopiedState(null), 2200);
   };
 
@@ -451,6 +461,39 @@ export function GeoClient({ initialData }: { initialData: GeoReportData }) {
         </div>
       </div>
 
+      {/* Google Ads–Style Interactive Choropleth India Map */}
+      <IndiaGeoMap
+        platformLabel={
+          currentPlatform === "GOOGLE"
+            ? "Google Ads"
+            : currentPlatform === "META"
+            ? "Meta Ads"
+            : "All Platforms (Meta + Google)"
+        }
+        defaultMetric={currentPlatform === "GOOGLE" ? "clicks" : "conversions"}
+        selectedState={expandedState}
+        onSelectState={(st) => {
+          setViewMode("cards");
+          setExpandedState(st);
+          setTimeout(() => {
+            const el = document.getElementById(`state-dossier-${st}`);
+            if (el) el.scrollIntoView({ behavior: "smooth", block: "center" });
+          }, 50);
+        }}
+        statesData={data.states.map((s) => ({
+          state: s.state,
+          spend: s.spend,
+          impressions: s.impressions,
+          clicks: s.clicks,
+          ctr: s.ctr,
+          cpc: s.cpc,
+          conversions: currentPlatform === "GOOGLE" ? (s.googleConversions || s.leads) : s.totalInboundDemand,
+          whatsAppLeads: s.whatsAppLeads,
+          cpl: s.cpl,
+          topCities: s.googleTopCities,
+        }))}
+      />
+
       {/* Result Count Status */}
       <div className="flex justify-between items-center text-[12.5px] text-ink-soft px-1">
         <div>
@@ -459,8 +502,28 @@ export function GeoClient({ initialData }: { initialData: GeoReportData }) {
           {selectedZone !== "ALL" && <span> in <b>{selectedZone} Zone</b></span>}
           {search && <span> matching &ldquo;{search}&rdquo;</span>}
         </div>
-        <div className="text-[11.5px] text-stone-dark">
-          Click any state to view targeting districts &amp; copy location lists
+        <div className="flex items-center gap-3">
+          <span className="text-[11.5px] text-stone-dark hidden sm:inline">
+            Click any state to view targeting districts &amp; copy Meta bulk city lists
+          </span>
+          <button
+            type="button"
+            onClick={copyAllFilteredCities}
+            className="text-[11.5px] font-semibold text-ink hover:text-green flex items-center gap-1.5 bg-card border border-stone px-3 py-1 rounded transition-colors"
+            title="Copies all shown states' cities formatted as 'City, State, India' (one per line) for Meta Ads Manager Bulk Locations"
+          >
+            {copiedState === "__ALL__" ? (
+              <>
+                <Check className="w-3.5 h-3.5 text-green" />
+                <span className="text-green">Copied All Bulk Cities!</span>
+              </>
+            ) : (
+              <>
+                <Copy className="w-3.5 h-3.5 text-ink-soft" />
+                <span>Copy All Bulk Cities (Meta)</span>
+              </>
+            )}
+          </button>
         </div>
       </div>
 
@@ -479,6 +542,7 @@ export function GeoClient({ initialData }: { initialData: GeoReportData }) {
               return (
                 <div
                   key={row.state}
+                  id={`state-dossier-${row.state}`}
                   className="bg-card border border-stone rounded-md overflow-hidden transition-all hover:border-slate/40"
                 >
                   {/* Card Header Row */}
@@ -608,10 +672,13 @@ export function GeoClient({ initialData }: { initialData: GeoReportData }) {
                             ) : (
                               <>
                                 <Copy className="w-3.5 h-3.5 text-ink-soft" />
-                                <span>Copy Cities for Ads Manager / Google Ads</span>
+                                <span>Copy Bulk Cities (Meta / Google)</span>
                               </>
                             )}
                           </button>
+                        </div>
+                        <div className="text-[11px] text-ink-soft mb-2">
+                          Meta Ads Manager &rarr; <strong>Locations &rarr; Add locations in bulk &rarr; Cities</strong> (formatted as <code>City, State, India</code>, 1 per line)
                         </div>
                         <div className="flex flex-wrap gap-1.5">
                           {row.topDistricts.map((district) => (

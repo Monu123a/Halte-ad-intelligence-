@@ -3,6 +3,7 @@
 import { useState, useMemo } from "react";
 import Link from "next/link";
 import type { KeywordIntelligencePayload } from "@/lib/keywordIntelligence";
+import { IndiaGeoMap } from "@/components/IndiaGeoMap";
 import {
   Search,
   Copy,
@@ -299,6 +300,22 @@ export function KeywordGeoResearchPanel({
                 <ExternalLink className="w-3 h-3" />
               </Link>
             </div>
+
+            <IndiaGeoMap
+              platformLabel="Google Ads"
+              defaultMetric="clicks"
+              statesData={data.google.geoBreakdown.map((g) => ({
+                state: g.state,
+                spend: g.spend,
+                impressions: g.impressions,
+                clicks: g.clicks,
+                ctr: g.ctr,
+                cpc: g.cpc,
+                conversions: g.conversions,
+                cpl: g.conversions > 0 ? Math.round(g.spend / g.conversions) : 0,
+                topCities: g.topCities,
+              }))}
+            />
 
             <div className="overflow-x-auto max-h-[380px] overflow-y-auto border border-stone rounded">
               <table className="w-full text-left text-[12px] border-collapse">
