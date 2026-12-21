@@ -554,6 +554,52 @@ export default function ReportsClient({
               </button>
             </div>
           </div>
+
+          {/* Card 7: Google & Amazon Keywords / Search Terms */}
+          <div className="card-base p-5 bg-card flex flex-col justify-between border-stone hover:border-stone-dark/40 transition-colors">
+            <div>
+              <div className="flex justify-between items-start mb-2">
+                <span className="text-2xl">🔑</span>
+                <span className="text-[10px] font-bold uppercase px-2 py-0.5 rounded bg-amber-50 text-amber-800 border border-amber-200">
+                  Google &amp; Amazon
+                </span>
+              </div>
+              <h4 className="font-serif text-[17px] font-bold text-ink mb-1.5">
+                Keywords &amp; Search Terms Report
+              </h4>
+              <p className="text-[12.5px] text-ink-soft leading-relaxed mb-4">
+                Targeted keywords and buyer search terms across Google Ads and Amazon Sponsored Ads: match type, spend, clicks, orders, sales, ACOS, and ROAS.
+              </p>
+            </div>
+            <div className="pt-3 border-t border-stone space-y-2">
+              <div className="flex items-center gap-2">
+                <button
+                  onClick={() => handleDownload("ads_keywords", "xlsx")}
+                  className="flex-1 text-[11.5px] font-semibold py-1.5 px-3 bg-card border border-stone hover:bg-stone/10 rounded-sm text-ink text-center transition-colors"
+                >
+                  Excel (.xlsx)
+                </button>
+                <button
+                  onClick={() => handleDownload("ads_keywords", "csv")}
+                  className="text-[11.5px] font-semibold py-1.5 px-3 bg-card border border-stone hover:bg-stone/10 rounded-sm text-ink-soft hover:text-ink transition-colors"
+                >
+                  CSV
+                </button>
+                <button
+                  onClick={() => handleDownload("ads_keywords", "json")}
+                  className="text-[11.5px] font-semibold py-1.5 px-3 bg-card border border-stone hover:bg-stone/10 rounded-sm text-ink-soft hover:text-ink transition-colors"
+                >
+                  JSON
+                </button>
+              </div>
+              <button
+                onClick={() => handlePreview("ads_keywords", "Keywords & Search Terms Preview")}
+                className="w-full text-[11px] font-semibold text-green hover:underline py-1 text-center"
+              >
+                👁 Preview Table Data
+              </button>
+            </div>
+          </div>
         </div>
       </div>
 

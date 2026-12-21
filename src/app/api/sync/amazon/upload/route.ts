@@ -28,9 +28,13 @@ export async function POST(req: Request) {
 
     const result = await ingestAmazonReportRows(rows, `Amazon Store (${file.name})`);
 
+    const parts = [`${result.campaignsCount} Amazon campaigns`, `${result.rowsIngested} rows`];
+    if (result.keywordsIngested > 0) parts.push(`${result.keywordsIngested} targeted keywords`);
+    if (result.searchTermsIngested > 0) parts.push(`${result.searchTermsIngested} customer search terms`);
+
     return NextResponse.json({
       success: true,
-      message: `Successfully ingested ${result.campaignsCount} Amazon campaigns and ${result.rowsIngested} metric rows.`,
+      message: `Successfully ingested ${parts.join(", ")}.`,
       result
     });
   } catch (error: any) {

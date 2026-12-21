@@ -500,8 +500,10 @@ export async function getGeographicalReport(
   customRange?: { from?: Date; to?: Date },
   platformFilter: "ALL" | "META" | "GOOGLE" = "ALL"
 ): Promise<GeoReportData> {
-  const customStart = customRange?.from;
-  const customEnd = customRange?.to;
+  const rawStart = customRange?.from;
+  const rawEnd = customRange?.to;
+  const customStart = rawStart && !isNaN(rawStart.getTime()) ? rawStart : undefined;
+  const customEnd = rawEnd && !isNaN(rawEnd.getTime()) ? rawEnd : undefined;
 
   const cacheKey = customStart
     ? `geo_custom_${customStart.toISOString()}_${customEnd?.toISOString()}_${brandFilter}_${platformFilter}`
@@ -524,11 +526,45 @@ export async function getGeographicalReport(
 
   const platformWhere = platformFilter !== "ALL" ? { adConnection: { platform: platformFilter } } : {};
 
-  // Fetch metrics matching date
-  let metrics = await prisma.geoMetric.findMany({
-    where: { date: targetDate, ...platformWhere },
-    include: { adConnection: { select: { platform: true } } }
-  });
+  const liveDateFilter = customStart
+    ? { gte: customStart, ...(customEnd ? { lte: customEnd } : {}) }
+    : timeRange === "7d"
+    ? { gte: new Date(Date.now() - 7 * 24 * 60 * 60 * 1000) }
+    : null;
+
+  // Run independent database queries concurrently to minimize cross-region round-trips
+  const [initialMetrics, liveAgg, allLeads] = await Promise.all([
+    prisma.geoMetric.findMany({
+      where: { date: targetDate, ...platformWhere },
+      include: { adConnection: { select: { platform: true } } }
+    }),
+    liveDateFilter
+      ? prisma.dailyMetric.aggregate({
+          where: { date: liveDateFilter },
+          _sum: { spend: true }
+        })
+      : Promise.resolve(null),
+    prisma.lead.findMany({
+      where: liveDateFilter ? { createdAt: liveDateFilter } : undefined,
+      select: {
+        contactRef: true,
+        adSet: {
+          select: {
+            campaign: {
+              select: {
+                region: true,
+                brand: {
+                  select: { name: true }
+                }
+              }
+            }
+          }
+        }
+      }
+    })
+  ]);
+
+  let metrics = initialMetrics;
 
   // If no metrics for specific preset, fallback to all metrics
   if (metrics.length === 0) {
@@ -544,43 +580,10 @@ export async function getGeographicalReport(
     }
   }
 
-  const liveDateFilter = customStart
-    ? { gte: customStart, ...(customEnd ? { lte: customEnd } : {}) }
-    : timeRange === "7d"
-    ? { gte: new Date(Date.now() - 7 * 24 * 60 * 60 * 1000) }
-    : null;
-
-  // If live date range (7d or custom), query live spend from DailyMetric to proportionally scale
   let livePeriodSpend: number | null = null;
-  if (liveDateFilter) {
-    const liveAgg = await prisma.dailyMetric.aggregate({
-      where: { date: liveDateFilter },
-      _sum: { spend: true }
-    });
-    if (liveAgg._sum.spend) {
-      livePeriodSpend = Number(liveAgg._sum.spend);
-    }
+  if (liveAgg?._sum?.spend) {
+    livePeriodSpend = Number(liveAgg._sum.spend);
   }
-
-  // Fetch WhatsApp leads matching time range if specified
-  const allLeads = await prisma.lead.findMany({
-    where: liveDateFilter ? { createdAt: liveDateFilter } : undefined,
-    select: {
-      contactRef: true,
-      adSet: {
-        select: {
-          campaign: {
-            select: {
-              region: true,
-              brand: {
-                select: { name: true }
-              }
-            }
-          }
-        }
-      }
-    }
-  });
 
   const brandCounts: Record<string, number> = {
     ALL: allLeads.length,
@@ -615,8 +618,8 @@ export async function getGeographicalReport(
   for (const l of filteredLeads) {
     let resolvedState: string | null = null;
 
-    // Check phone prefix
-    const match = l.contactRef.match(/\+91([6-9]\d{3})/);
+    // Check phone prefix safely
+    const match = typeof l.contactRef === "string" ? l.contactRef.match(/\+91([6-9]\d{3})/) : null;
     if (match && PHONE_PREFIX_TO_STATE[match[1]]) {
       resolvedState = PHONE_PREFIX_TO_STATE[match[1]];
     }

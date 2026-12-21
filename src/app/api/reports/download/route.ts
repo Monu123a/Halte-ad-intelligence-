@@ -311,6 +311,39 @@ export async function GET(req: Request) {
       return b === target;
     });
 
+  // 4B. Fetch Keywords & Search Terms (Google + Amazon)
+  const rawKeywords = await prisma.keywordMetric.findMany({
+    orderBy: [{ spend: "desc" }, { impressions: "desc" }]
+  });
+
+  const keywordsRows = rawKeywords
+    .filter(k => {
+      if (brand === "ALL") return true;
+      const b = (k.brand || "").toLowerCase();
+      const target = brand.toLowerCase();
+      if (target === "halte all") return b.includes("halte") || b === "all";
+      return b === target;
+    })
+    .map(k => ({
+      "Platform": k.platform,
+      "Targeting Type": k.targetingType,
+      "Keyword / Search Term": k.keywordText,
+      "Match Type": k.matchType,
+      "Brand": k.brand || "Halte / General",
+      "Campaign": k.campaignName,
+      "Ad Group": k.adGroupName,
+      "Status": k.status,
+      "Spend (₹)": Math.round(Number(k.spend) * 100) / 100,
+      "Impressions": k.impressions,
+      "Clicks": k.clicks,
+      "CTR (%)": k.ctr,
+      "CPC (₹)": k.cpc,
+      "Orders / Conv.": k.platform === "AMAZON" ? k.orders : Math.round(k.conversions * 100) / 100,
+      "Sales (₹)": Math.round(Number(k.sales) * 100) / 100,
+      "ACOS (%)": k.acos ?? "",
+      "ROAS (x)": k.roas ?? ""
+    }));
+
   // 5. Executive Overview Summary Rows
   const totalSpend = campaignsRows.reduce((s, c) => s + c["Total Spend (₹)"], 0);
   const totalImp = campaignsRows.reduce((s, c) => s + c["Impressions"], 0);
@@ -349,6 +382,7 @@ export async function GET(req: Request) {
       case "ads_campaigns": previewData = campaignsRows.slice(0, 20); break;
       case "adsets": previewData = adSetsRows.slice(0, 20); break;
       case "geo_performance": previewData = geoRows.slice(0, 20); break;
+      case "ads_keywords": previewData = keywordsRows.slice(0, 20); break;
       case "web_analytics": previewData = webPagesRows.slice(0, 20); break;
       case "leads_crm": previewData = leadsRows.slice(0, 20); break;
       case "executive":
@@ -373,6 +407,7 @@ export async function GET(req: Request) {
       case "ads_campaigns": csvData = campaignsRows; break;
       case "adsets": csvData = adSetsRows; break;
       case "geo_performance": csvData = geoRows; break;
+      case "ads_keywords": csvData = keywordsRows; break;
       case "web_analytics": csvData = webPagesRows; break;
       case "leads_crm": csvData = leadsRows; break;
       case "executive":
@@ -402,6 +437,7 @@ export async function GET(req: Request) {
         campaigns: campaignsRows,
         adSets: adSetsRows,
         geo: geoRows,
+        keywords: keywordsRows,
         websitePages: webPagesRows,
         leads: leadsRows
       };
@@ -410,6 +446,7 @@ export async function GET(req: Request) {
         case "ads_campaigns": jsonData = campaignsRows; break;
         case "adsets": jsonData = adSetsRows; break;
         case "geo_performance": jsonData = geoRows; break;
+        case "ads_keywords": jsonData = keywordsRows; break;
         case "web_analytics": jsonData = webPagesRows; break;
         case "leads_crm": jsonData = leadsRows; break;
         default: jsonData = executiveRows; break;
@@ -453,6 +490,10 @@ export async function GET(req: Request) {
     const wsLeads = XLSX.utils.json_to_sheet(leadsRows);
     wsLeads["!cols"] = [{ wch: 15 }, { wch: 24 }, { wch: 16 }, { wch: 20 }, { wch: 18 }, { wch: 22 }, { wch: 14 }, { wch: 30 }, { wch: 25 }, { wch: 16 }, { wch: 10 }, { wch: 14 }, { wch: 45 }, { wch: 12 }, { wch: 10 }];
     XLSX.utils.book_append_sheet(wb, wsLeads, "CRM Inbound Leads");
+
+    const wsKeywords = XLSX.utils.json_to_sheet(keywordsRows);
+    wsKeywords["!cols"] = [{ wch: 10 }, { wch: 14 }, { wch: 32 }, { wch: 14 }, { wch: 14 }, { wch: 30 }, { wch: 24 }, { wch: 12 }, { wch: 12 }, { wch: 12 }, { wch: 10 }, { wch: 10 }, { wch: 10 }, { wch: 12 }, { wch: 12 }, { wch: 10 }, { wch: 10 }];
+    XLSX.utils.book_append_sheet(wb, wsKeywords, "Keywords & Search Terms");
   } else {
     let sheetData: any[] = [];
     let sheetName = "Report";
@@ -469,6 +510,10 @@ export async function GET(req: Request) {
       case "geo_performance":
         sheetData = geoRows;
         sheetName = "Geo States";
+        break;
+      case "ads_keywords":
+        sheetData = keywordsRows;
+        sheetName = "Keywords & Search Terms";
         break;
       case "web_analytics":
         sheetData = webPagesRows;

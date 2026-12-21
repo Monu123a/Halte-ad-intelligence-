@@ -1,6 +1,8 @@
 import prisma from "@/lib/prisma";
 import { AmazonAdsConnector } from "@/lib/connector/amazon";
 import { decrypt, encrypt } from "@/lib/crypto";
+import { invalidateAmazonMetricsCache } from "@/lib/amazonMetrics";
+import { detectAmazonBrand, loadAmazonBrandContext, pMap, upsertAmazonKeywords } from "@/lib/amazonShared";
 
 const connector = new AmazonAdsConnector();
 
@@ -18,13 +20,24 @@ export async function runAmazonSync(connectionId: string) {
     return;
   }
 
-  // Handle manual ingestion / report mode gracefully without failing decrypt
+  // Handle manual ingestion / report mode gracefully without overwriting lastSyncedAt with a fake API sync date
   if (conn.accessTokenEnc.startsWith("manual_") || !conn.accessTokenEnc.includes(":")) {
-    console.log(`Amazon account ${conn.platformAccountId} is configured for report ingestion.`);
-    await prisma.adConnection.update({
-      where: { id: conn.id },
-      data: { lastSyncedAt: new Date(), status: "CONNECTED" }
-    });
+    console.log(`[Amazon Sync] Account ${conn.platformAccountId} is in manual CSV/webhook report ingestion mode (skipping API fetch).`);
+    let existingMeta: Record<string, any> = {};
+    if (conn.metadata) {
+      try {
+        existingMeta = JSON.parse(conn.metadata);
+      } catch {}
+    }
+    if (existingMeta.ingestionMode !== "manual") {
+      await prisma.adConnection.update({
+        where: { id: conn.id },
+        data: {
+          status: "CONNECTED",
+          metadata: JSON.stringify({ ...existingMeta, ingestionMode: "manual" })
+        }
+      });
+    }
     return;
   }
 
@@ -66,69 +79,36 @@ export async function runAmazonSync(connectionId: string) {
   const startDate = new Date();
   startDate.setDate(startDate.getDate() - 30);
 
-  const rawCampaigns = await connector.fetchCampaigns(accessToken, conn.platformAccountId, metadata);
-  const rawAdSets = await connector.fetchAdSets(accessToken, conn.platformAccountId, metadata);
-  const metrics = await connector.fetchDailyMetrics(accessToken, conn.platformAccountId, { start: startDate, end: endDate }, metadata);
+  const [rawCampaigns, rawAdSets, metrics, kwRows, brandCtx] = await Promise.all([
+    connector.fetchCampaigns(accessToken, conn.platformAccountId, metadata),
+    connector.fetchAdSets(accessToken, conn.platformAccountId, metadata),
+    connector.fetchDailyMetrics(accessToken, conn.platformAccountId, { start: startDate, end: endDate }, metadata),
+    connector.fetchKeywordAndSearchTermMetrics(accessToken, conn.platformAccountId, { start: startDate, end: endDate }, metadata),
+    loadAmazonBrandContext()
+  ]);
 
-  // 3. Prepare Brand Mapping Lookups
-  const brands = await prisma.brand.findMany();
-  const history = await prisma.salesHistory.findMany({
-    select: { brand: true, subCategory: true }
-  });
-  
-  const productToBrandMap = new Map<string, string>();
-  history.forEach(h => {
-    if (h.subCategory && h.brand) productToBrandMap.set(h.subCategory.toLowerCase(), h.brand);
-  });
-
-  // Bounded parallel concurrency
-  const pMap = async <T, R>(items: T[], fn: (item: T) => Promise<R>, concurrency = 12): Promise<R[]> => {
-    const results: R[] = [];
-    for (let i = 0; i < items.length; i += concurrency) {
-      const chunk = items.slice(i, i + concurrency);
-      const chunkRes = await Promise.all(chunk.map(fn));
-      results.push(...chunkRes);
-    }
-    return results;
-  };
+  const { brands, productToBrandMap } = brandCtx;
 
   // 4. Map & Upsert Campaigns
   await pMap(rawCampaigns, async (c) => {
-    const searchString = c.name.toLowerCase();
-    let detectedBrand: string | null = null;
-    const matchedProducts = new Set<string>();
+    const { brandPageId, matchedProducts } = detectAmazonBrand(c.name, brands, productToBrandMap);
 
-    for (const [product, brandName] of Array.from(productToBrandMap.entries())) {
-      if (searchString.includes(product)) {
-        detectedBrand = brandName;
-        matchedProducts.add(product);
-      }
-    }
-
-    for (const b of brands) {
-      if (searchString.includes(b.name.toLowerCase())) {
-        detectedBrand = b.name;
-      }
-    }
-    
-    const brandObj = detectedBrand ? brands.find(b => b.name === detectedBrand) : null;
-    
     await prisma.campaign.upsert({
       where: { platformCampaignId: `amz_${c.id}` },
       update: {
         name: c.name,
         objective: c.objective,
-        brandPageId: brandObj?.pageId,
-        products: Array.from(matchedProducts)
+        brandPageId,
+        products: matchedProducts
       },
       create: {
         platformCampaignId: `amz_${c.id}`,
         name: c.name,
         objective: c.objective,
-        format: "Sponsored Products",
+        format: c.objective || "Sponsored Products",
         adConnectionId: conn.id,
-        brandPageId: brandObj?.pageId,
-        products: Array.from(matchedProducts)
+        brandPageId,
+        products: matchedProducts
       }
     });
   });
@@ -199,6 +179,16 @@ export async function runAmazonSync(connectionId: string) {
       }
     });
   });
+
+  // 7. Upsert Amazon Keywords & Search Terms
+  try {
+    const kwSummary = await upsertAmazonKeywords(conn.id, kwRows, brands, productToBrandMap, "30d");
+    console.log(`[Amazon Sync] Synced ${kwSummary.totalUpserted} Amazon keyword/search-term records.`);
+  } catch (kwErr: any) {
+    console.warn(`[Amazon Sync] Keyword sync warning:`, kwErr.message);
+  }
+
+  invalidateAmazonMetricsCache();
 
   await prisma.adConnection.update({
     where: { id: conn.id },

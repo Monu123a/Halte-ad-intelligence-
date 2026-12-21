@@ -439,8 +439,20 @@ export function MetaBasicMetricsOverview({
               Ad Campaign Performance Overview
             </h2>
             {syncTimeline ? (
-              <span className="text-[11px] font-semibold px-2 py-0.5 rounded bg-emerald-50 text-emerald-800 border border-emerald-200/80 flex items-center gap-1">
-                <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse"></span>
+              <span
+                className={`text-[11px] font-semibold px-2 py-0.5 rounded border flex items-center gap-1 ${
+                  selectedPlatform === "AMAZON" && syncTimeline.platforms.AMAZON.isStale
+                    ? "bg-amber-tint text-amber border-amber/30"
+                    : "bg-emerald-50 text-emerald-800 border-emerald-200/80"
+                }`}
+              >
+                <span
+                  className={`w-1.5 h-1.5 rounded-full ${
+                    selectedPlatform === "AMAZON" && syncTimeline.platforms.AMAZON.isStale
+                      ? "bg-amber"
+                      : "bg-emerald-500 animate-pulse"
+                  }`}
+                ></span>
                 <span>
                   Data through{" "}
                   {selectedPlatform === "GOOGLE"
@@ -450,7 +462,7 @@ export function MetaBasicMetricsOverview({
                     : selectedPlatform === "AMAZON"
                     ? syncTimeline.platforms.AMAZON.dataThroughDate
                       ? new Date(syncTimeline.platforms.AMAZON.dataThroughDate).toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric" })
-                      : "Oct 24, 2026"
+                      : "Not uploaded"
                     : syncTimeline.platforms.META.dataThroughDate
                     ? new Date(syncTimeline.platforms.META.dataThroughDate).toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric" })
                     : "Oct 19, 2026"}
@@ -509,7 +521,13 @@ export function MetaBasicMetricsOverview({
             <span className={`w-2 h-2 rounded-full ${amazonData?.status === "CONNECTED" ? "bg-[#FF9900]" : "bg-stone-dark"}`}></span>
             <span>Amazon Ads</span>
             {amazonData?.status === "CONNECTED" ? (
-              <span className="text-[10px] text-green font-semibold bg-green-tint px-1.5 py-0.2 rounded border border-green/20">Live</span>
+              syncTimeline?.platforms.AMAZON.isStale ? (
+                <span className="text-[10px] text-amber font-semibold bg-amber-tint px-1.5 py-0.2 rounded border border-amber/30">
+                  {syncTimeline.platforms.AMAZON.ingestionMode === "MANUAL" ? "Report Mode" : "Stale"}
+                </span>
+              ) : (
+                <span className="text-[10px] text-green font-semibold bg-green-tint px-1.5 py-0.2 rounded border border-green/20">Live</span>
+              )
             ) : (
               <span className="text-[10px] text-amber font-semibold bg-amber-tint px-1.5 py-0.2 rounded border border-amber/20">Connect</span>
             )}
@@ -1115,26 +1133,35 @@ export function MetaBasicMetricsOverview({
                       </div>
                     </div>
 
-                    {/* Account Info Pill & Re-Upload Button */}
-                    <div className="flex items-center gap-3">
+                    {/* Account Info Pill, Re-Upload & API Connect Buttons */}
+                    <div className="flex flex-wrap items-center gap-2.5">
                       <div className="flex items-center gap-2 text-[12px] font-semibold text-ink bg-card px-3 py-1.5 rounded border border-stone">
-                        <span className="w-2 h-2 rounded-full bg-green animate-pulse"></span>
+                        <span className={`w-2 h-2 rounded-full ${syncTimeline?.platforms.AMAZON.isStale ? "bg-amber" : "bg-green animate-pulse"}`}></span>
                         <span>{amazonData.accountName}</span>
                         <span className="text-ink-soft font-mono text-[11px]">({amazonData.accountId})</span>
                         {syncTimeline?.platforms.AMAZON.dataThroughDate && (
-                          <span className="text-[10.5px] font-mono text-emerald-800 bg-emerald-50 px-1.5 py-0.5 rounded border border-emerald-200 ml-1">
+                          <span
+                            className={`text-[10.5px] font-mono px-1.5 py-0.5 rounded border ml-1 ${
+                              syncTimeline.platforms.AMAZON.isStale
+                                ? "text-amber bg-amber-tint border-amber/30"
+                                : "text-emerald-800 bg-emerald-50 border-emerald-200"
+                            }`}
+                          >
                             Through {new Date(syncTimeline.platforms.AMAZON.dataThroughDate).toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric" })}
                           </span>
                         )}
                       </div>
 
-                      <label className="cursor-pointer text-[11.5px] font-semibold text-ink bg-stone/40 hover:bg-stone/70 border border-stone px-2.5 py-1.5 rounded flex items-center gap-1.5 transition-colors">
+                      <label
+                        className="cursor-pointer text-[11.5px] font-semibold text-ink bg-stone/40 hover:bg-stone/70 border border-stone px-2.5 py-1.5 rounded flex items-center gap-1.5 transition-colors"
+                        title="Upload Amazon Campaign, Search Term, or Targeting CSV/XLSX report"
+                      >
                         {isUploadingAmazon ? (
                           <Loader2 className="w-3.5 h-3.5 animate-spin text-slate" />
                         ) : (
                           <UploadCloud className="w-3.5 h-3.5 text-slate" />
                         )}
-                        <span>{isUploadingAmazon ? "Processing..." : "Update Report"}</span>
+                        <span>{isUploadingAmazon ? "Processing..." : "Upload Report"}</span>
                         <input
                           type="file"
                           accept=".xlsx,.xls,.csv"
@@ -1143,6 +1170,16 @@ export function MetaBasicMetricsOverview({
                           className="hidden"
                         />
                       </label>
+
+                      {syncTimeline?.platforms.AMAZON.ingestionMode === "MANUAL" && (
+                        <a
+                          href="/api/auth/amazon/connect"
+                          className="text-[11.5px] font-semibold text-white bg-[#FF9900] hover:bg-[#e58900] px-2.5 py-1.5 rounded flex items-center gap-1 transition-colors"
+                          title="Authorize Amazon Advertising OAuth for automatic daily campaign & keyword syncing"
+                        >
+                          <span>Connect Live API</span>
+                        </a>
+                      )}
                     </div>
                   </div>
 
@@ -1160,7 +1197,12 @@ export function MetaBasicMetricsOverview({
                       <div className="flex items-center gap-2">
                         <AlertTriangle className="w-4 h-4 text-[#FF9900] shrink-0" />
                         <span>
-                          No Amazon ad spend recorded in this period (<strong>{selectedTimeRange === "custom" && searchParams.get("from") ? `${searchParams.get("from")} to ${searchParams.get("to") || "today"}` : selectedTimeRange}</strong>). Synced ad reports currently cover {syncTimeline?.platforms.AMAZON.dataThroughDate ? new Date(syncTimeline.platforms.AMAZON.dataThroughDate).toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric" }) : "the uploaded batch"}.
+                          No Amazon ad spend recorded in this period (<strong>{selectedTimeRange === "custom" && searchParams.get("from") ? `${searchParams.get("from")} to ${searchParams.get("to") || "today"}` : selectedTimeRange}</strong>).{" "}
+                          {syncTimeline?.platforms.AMAZON.ingestionMode === "MANUAL"
+                            ? "Amazon is currently in manual CSV report mode and synced reports only cover through "
+                            : "Synced ad reports currently cover "}
+                          <strong>{syncTimeline?.platforms.AMAZON.dataThroughDate ? new Date(syncTimeline.platforms.AMAZON.dataThroughDate).toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric" }) : "the uploaded batch"}</strong>.
+                          {" "}Upload a newer Campaign / Search Term report or connect Amazon Ads API for auto-sync.
                         </span>
                       </div>
                       <button

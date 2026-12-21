@@ -196,6 +196,8 @@ export interface PlatformSyncTimelineItem {
   platform: "META" | "GOOGLE" | "AMAZON";
   displayName: string;
   status: string;
+  ingestionMode?: "API" | "MANUAL";
+  isStale?: boolean;
   lastSyncedAt: Date | null;
   dataThroughDate: Date | null;
   accounts: Array<{
@@ -231,6 +233,7 @@ export async function getSyncTimelineOverview(): Promise<SyncTimelineOverview> {
         label: true,
         platformAccountId: true,
         status: true,
+        accessTokenEnc: true,
         lastSyncedAt: true
       }
     }),
@@ -313,6 +316,8 @@ export async function getSyncTimelineOverview(): Promise<SyncTimelineOverview> {
         platform: "AMAZON",
         displayName: "Amazon Ads",
         status: amazonConns.some(c => c.status === "CONNECTED") ? "CONNECTED" : "DISCONNECTED",
+        ingestionMode: amazonConns.some(c => c.accessTokenEnc?.includes(":")) ? "API" : "MANUAL",
+        isStale: !amazonDaily?.date || (Date.now() - new Date(amazonDaily.date).getTime()) > 3 * 24 * 60 * 60 * 1000,
         lastSyncedAt: amazonSyncDate,
         dataThroughDate: amazonDaily?.date || null,
         accounts: amazonConns.map(c => ({

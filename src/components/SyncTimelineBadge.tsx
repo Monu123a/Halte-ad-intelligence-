@@ -76,18 +76,30 @@ export function SyncTimelineBadge({ timeline, activePlatform = "ALL" }: Props) {
         className="flex items-center gap-2 bg-card hover:bg-stone/20 border border-stone px-3 py-1.5 rounded text-[12px] text-ink transition-colors shadow-2xs group"
         title="Click to view detailed timeline of data synched across ad accounts"
       >
-        <span className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse shrink-0"></span>
+        <span
+          className={`w-2 h-2 rounded-full shrink-0 ${
+            currentPlatformItem?.isStale ? "bg-amber" : "bg-emerald-500 animate-pulse"
+          }`}
+        ></span>
 
         <span className="font-semibold text-ink flex items-center gap-1.5">
           <Calendar className="w-3.5 h-3.5 text-slate" />
           <span>Data through:</span>
-          <strong className="text-emerald-700 bg-emerald-50 px-1.5 py-0.5 rounded border border-emerald-200/60 font-mono text-[11.5px]">
+          <strong
+            className={`px-1.5 py-0.5 rounded border font-mono text-[11.5px] ${
+              currentPlatformItem?.isStale
+                ? "text-amber bg-amber-tint border-amber/30"
+                : "text-emerald-700 bg-emerald-50 border-emerald-200/60"
+            }`}
+          >
             {formatDate(primaryDataDate, true)}
           </strong>
         </span>
 
         <span className="hidden lg:inline text-stone-dark font-sans text-[11px] border-l border-stone pl-2">
-          Synced: {formatDate(primarySyncTimestamp)}
+          {currentPlatformItem?.ingestionMode === "MANUAL"
+            ? "Manual Reports"
+            : `Synced: ${formatDate(primarySyncTimestamp)}`}
         </span>
 
         <ChevronDown
@@ -205,12 +217,22 @@ export function SyncTimelineBadge({ timeline, activePlatform = "ALL" }: Props) {
                       (India Seller Store)
                     </span>
                   </div>
-                  <span className="text-[10.5px] font-mono font-semibold px-1.5 py-0.2 rounded bg-white text-emerald-800 border border-emerald-200">
+                  <span
+                    className={`text-[10.5px] font-mono font-semibold px-1.5 py-0.2 rounded bg-white border ${
+                      timeline.platforms.AMAZON.isStale
+                        ? "text-amber border-amber/40"
+                        : "text-emerald-800 border-emerald-200"
+                    }`}
+                  >
                     Through {formatDate(timeline.platforms.AMAZON.dataThroughDate, true)}
                   </span>
                 </div>
                 <div className="text-[11px] text-ink-soft flex items-center justify-between">
-                  <span>Last report processed:</span>
+                  <span>
+                    {timeline.platforms.AMAZON.ingestionMode === "MANUAL"
+                      ? "Manual CSV upload mode (API not linked):"
+                      : "Last synced with Amazon API:"}
+                  </span>
                   <span className="font-medium text-ink">
                     {formatDateTime(timeline.platforms.AMAZON.lastSyncedAt)}
                   </span>

@@ -12,7 +12,10 @@ import {
   MapPin,
   Sparkles,
   Target,
-  ExternalLink
+  ExternalLink,
+  UploadCloud,
+  Loader2,
+  CheckCircle2
 } from "lucide-react";
 
 export function KeywordGeoResearchPanel({
@@ -23,10 +26,34 @@ export function KeywordGeoResearchPanel({
   data?: KeywordIntelligencePayload;
 }) {
   const [googleTab, setGoogleTab] = useState<"KEYWORDS" | "SEARCH_TERMS" | "GEO" | "RESEARCH">("KEYWORDS");
-  const [amazonTab, setAmazonTab] = useState<"STRATEGY" | "KEYWORDS" | "RESEARCH">("STRATEGY");
+  const [amazonTab, setAmazonTab] = useState<"STRATEGY" | "KEYWORDS" | "RESEARCH">(
+    data?.amazon.hasGranularKeywordReport ? "KEYWORDS" : "STRATEGY"
+  );
+  const [amazonKwSubFilter, setAmazonKwSubFilter] = useState<"ALL" | "KEYWORD" | "SEARCH_TERM" | "WASTED">("ALL");
+  const [isUploadingAmzKw, setIsUploadingAmzKw] = useState(false);
+  const [amzKwUploadMsg, setAmzKwUploadMsg] = useState<{ success: boolean; message: string } | null>(null);
   const [brandFilter, setBrandFilter] = useState<string>("ALL");
   const [searchQuery, setSearchQuery] = useState<string>("");
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
+
+  const handleAmzKwFileUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    setIsUploadingAmzKw(true);
+    setAmzKwUploadMsg(null);
+    const formData = new FormData();
+    formData.append("file", file);
+    try {
+      const res = await fetch("/api/sync/amazon/upload", { method: "POST", body: formData });
+      const json = await res.json();
+      if (!res.ok) throw new Error(json.error || "Upload failed");
+      setAmzKwUploadMsg({ success: true, message: json.message });
+      setTimeout(() => window.location.reload(), 1000);
+    } catch (err: any) {
+      setAmzKwUploadMsg({ success: false, message: err.message || "Failed to upload keyword report" });
+      setIsUploadingAmzKw(false);
+    }
+  };
 
   const copyList = (key: string, items: string[]) => {
     navigator.clipboard.writeText(items.join("\n"));
@@ -432,9 +459,17 @@ export function KeywordGeoResearchPanel({
   const q = searchQuery.toLowerCase().trim();
   const filteredAmzKws = data.amazon.keywordsAndSearchTerms.filter((k) => {
     if (brandFilter !== "ALL" && k.brand?.toLowerCase() !== brandFilter.toLowerCase()) return false;
+    if (amazonKwSubFilter === "KEYWORD" && k.targetingType !== "KEYWORD") return false;
+    if (amazonKwSubFilter === "SEARCH_TERM" && k.targetingType !== "SEARCH_TERM") return false;
+    if (amazonKwSubFilter === "WASTED" && !k.isWasted) return false;
     if (!q) return true;
-    return k.keywordText.toLowerCase().includes(q) || k.campaignName.toLowerCase().includes(q);
+    return (
+      k.keywordText.toLowerCase().includes(q) ||
+      k.campaignName.toLowerCase().includes(q) ||
+      k.adGroupName.toLowerCase().includes(q)
+    );
   });
+  const amzWastedTerms = data.amazon.wastedSearchTerms.map((w) => w.keywordText);
 
   return (
     <div className="border border-stone rounded-md bg-card overflow-hidden">
@@ -446,15 +481,27 @@ export function KeywordGeoResearchPanel({
               Amazon Keyword &amp; Targeting Strategy Research
             </h3>
             <span className="text-[10.5px] font-semibold px-2 py-0.5 rounded bg-amber-tint text-amber border border-amber/20">
-              {data.amazon.strategyBreakdown.length} Targeting Types &bull; {data.amazon.keywordsAndSearchTerms.length} Keyword Rows
+              {data.amazon.targetedKeywords.length} Keywords &bull; {data.amazon.searchTerms.length} Search Terms
             </span>
           </div>
           <p className="text-[12px] text-ink-soft m-0 mt-0.5">
-            SP Manual Keyword vs Auto vs SBV performance split, Search Term report ingestion, and brand keyword blueprints
+            SP/SB Targeted Keywords, Customer Search Terms, Targeting Mix performance split, and brand keyword blueprints
           </p>
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
+          <label className="cursor-pointer text-[11px] font-semibold px-2.5 py-1 rounded border border-stone bg-card hover:bg-stone/20 text-ink flex items-center gap-1.5 transition-colors">
+            {isUploadingAmzKw ? <Loader2 className="w-3.5 h-3.5 animate-spin text-slate" /> : <UploadCloud className="w-3.5 h-3.5 text-[#FF9900]" />}
+            <span>{isUploadingAmzKw ? "Uploading..." : "Upload Keyword / Search Term CSV"}</span>
+            <input
+              type="file"
+              accept=".xlsx,.xls,.csv"
+              onChange={handleAmzKwFileUpload}
+              disabled={isUploadingAmzKw}
+              className="hidden"
+            />
+          </label>
+
           <select
             value={brandFilter}
             onChange={(e) => setBrandFilter(e.target.value)}
@@ -479,6 +526,17 @@ export function KeywordGeoResearchPanel({
           </div>
         </div>
       </div>
+
+      {amzKwUploadMsg && (
+        <div
+          className={`mx-4 mt-3 p-2.5 rounded text-[12px] flex items-center gap-2 ${
+            amzKwUploadMsg.success ? "bg-green-tint text-green border border-green/20" : "bg-rust-tint text-rust border border-rust/20"
+          }`}
+        >
+          {amzKwUploadMsg.success ? <CheckCircle2 className="w-4 h-4 shrink-0" /> : <AlertTriangle className="w-4 h-4 shrink-0" />}
+          <span>{amzKwUploadMsg.message}</span>
+        </div>
+      )}
 
       {/* Tab Bar */}
       <div className="px-4 py-2 bg-stone/10 border-b border-stone flex flex-wrap gap-1.5">
@@ -540,50 +598,143 @@ export function KeywordGeoResearchPanel({
       )}
 
       {amazonTab === "KEYWORDS" && (
-        <div className="p-4">
-          {filteredAmzKws.length === 0 ? (
-            <div className="bg-[#FEF5E6] border border-[#FF9900]/30 rounded p-4 text-[12.5px] text-ink space-y-2">
+        <div className="p-4 space-y-3">
+          {data.amazon.keywordsAndSearchTerms.length === 0 ? (
+            <div className="bg-[#FEF5E6] border border-[#FF9900]/30 rounded p-4 text-[12.5px] text-ink space-y-3">
               <div className="font-semibold flex items-center gap-2">
                 <AlertTriangle className="w-4 h-4 text-[#FF9900]" />
-                <span>No Granular Amazon Search Term / Keyword Rows Uploaded Yet</span>
+                <span>No Granular Amazon Search Term / Keyword Rows Synced Yet</span>
               </div>
-              <p className="m-0 text-ink-soft">
-                Your recent Amazon CSV exports (<code>Campaign_Nov_19_2026.csv</code>) are campaign-level summaries without keyword/search-term columns. Export a <strong>Sponsored Products Search Term Report</strong> or <strong>Targeting Report</strong> (.csv / .xlsx) from Amazon Advertising Console and upload it via the <strong>Update Report</strong> button above — ADuniFY now automatically parses <em>Customer Search Term</em>, <em>Keyword</em>, <em>Match Type</em>, Spend, Sales, ACOS &amp; ROAS!
+              <p className="m-0 text-ink-soft leading-relaxed">
+                Your existing Amazon upload (<code>Campaign_Nov_19_2026.csv</code>) only contained campaign-level summaries without keyword/search-term columns. Export a <strong>Sponsored Products Search Term Report</strong> or <strong>Targeting Report</strong> (.csv / .xlsx) from Amazon Advertising Console and upload it below (or authorize <strong>Amazon Ads API</strong> in Connections for automatic daily keyword &amp; search-term sync).
               </p>
+              <div className="flex flex-wrap items-center gap-2.5">
+                <label className="cursor-pointer inline-flex items-center gap-1.5 bg-[#FF9900] hover:bg-[#e58900] text-white text-[11.5px] font-semibold px-3 py-1.5 rounded transition-colors">
+                  {isUploadingAmzKw ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <UploadCloud className="w-3.5 h-3.5" />}
+                  <span>{isUploadingAmzKw ? "Processing Report..." : "Upload Amazon Search Term / Targeting Report"}</span>
+                  <input
+                    type="file"
+                    accept=".xlsx,.xls,.csv"
+                    onChange={handleAmzKwFileUpload}
+                    disabled={isUploadingAmzKw}
+                    className="hidden"
+                  />
+                </label>
+                <a
+                  href="/api/auth/amazon/connect"
+                  className="inline-flex items-center gap-1 bg-card border border-stone hover:border-ink text-ink text-[11.5px] font-semibold px-3 py-1.5 rounded transition-colors"
+                >
+                  <span>Connect Amazon Ads API</span>
+                  <ExternalLink className="w-3 h-3" />
+                </a>
+              </div>
             </div>
           ) : (
-            <div className="overflow-x-auto max-h-[380px] overflow-y-auto border border-stone rounded">
-              <table className="w-full text-left text-[12px] border-collapse">
-                <thead className="sticky top-0 bg-[#FAF9F6] z-10 border-b border-stone text-ink-soft text-[11px] uppercase">
-                  <tr>
-                    <th className="py-2.5 px-4">Keyword / Search Term</th>
-                    <th className="py-2.5 px-3">Match</th>
-                    <th className="py-2.5 px-3">Campaign</th>
-                    <th className="py-2.5 px-3 text-right">Spend</th>
-                    <th className="py-2.5 px-3 text-right">Clicks</th>
-                    <th className="py-2.5 px-3 text-right">Orders</th>
-                    <th className="py-2.5 px-3 text-right">Sales</th>
-                    <th className="py-2.5 px-3 text-right">ACOS</th>
-                    <th className="py-2.5 px-4 text-right">ROAS</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-stone">
-                  {filteredAmzKws.map((k) => (
-                    <tr key={k.id} className="hover:bg-[#FAF9F6]/70">
-                      <td className="py-2.5 px-4 font-semibold text-ink">{k.keywordText}</td>
-                      <td className="py-2.5 px-3 font-mono text-[10.5px]">{k.matchType}</td>
-                      <td className="py-2.5 px-3 text-ink-soft">{k.campaignName}</td>
-                      <td className="py-2.5 px-3 text-right font-serif font-semibold">₹{k.spend.toLocaleString()}</td>
-                      <td className="py-2.5 px-3 text-right font-mono">{k.clicks}</td>
-                      <td className="py-2.5 px-3 text-right font-mono">{k.orders}</td>
-                      <td className="py-2.5 px-3 text-right font-serif font-semibold text-green">₹{k.sales.toLocaleString()}</td>
-                      <td className="py-2.5 px-3 text-right font-mono">{k.acos != null ? `${k.acos}%` : "—"}</td>
-                      <td className="py-2.5 px-4 text-right font-serif font-bold">{k.roas != null ? `${k.roas}x` : "—"}</td>
-                    </tr>
+            <>
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex flex-wrap gap-1.5">
+                  {(
+                    [
+                      { k: "ALL", label: `All (${data.amazon.keywordsAndSearchTerms.length})` },
+                      { k: "KEYWORD", label: `Targeted Keywords (${data.amazon.targetedKeywords.length})` },
+                      { k: "SEARCH_TERM", label: `Customer Search Terms (${data.amazon.searchTerms.length})` },
+                      { k: "WASTED", label: `Wasted Spend (${data.amazon.wastedSearchTerms.length})` },
+                    ] as const
+                  ).map((sub) => (
+                    <button
+                      key={sub.k}
+                      onClick={() => setAmazonKwSubFilter(sub.k)}
+                      className={`px-2.5 py-1 rounded text-[11px] font-semibold border transition-colors ${
+                        amazonKwSubFilter === sub.k
+                          ? "bg-ink text-white border-ink"
+                          : "bg-[#FAF9F6] text-ink-soft border-stone hover:text-ink"
+                      }`}
+                    >
+                      {sub.label}
+                    </button>
                   ))}
-                </tbody>
-              </table>
-            </div>
+                </div>
+
+                {amzWastedTerms.length > 0 && (
+                  <button
+                    onClick={() => copyList("amazon_negatives", amzWastedTerms)}
+                    className="text-[11px] font-semibold px-2.5 py-1 rounded bg-rust-tint text-rust border border-rust/30 hover:bg-rust hover:text-white transition-colors flex items-center gap-1.5"
+                  >
+                    {copiedKey === "amazon_negatives" ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
+                    <span>{copiedKey === "amazon_negatives" ? "Copied Negatives!" : `Copy ${amzWastedTerms.length} Negative Terms`}</span>
+                  </button>
+                )}
+              </div>
+
+              <div className="overflow-x-auto max-h-[380px] overflow-y-auto border border-stone rounded">
+                <table className="w-full text-left text-[12px] border-collapse">
+                  <thead className="sticky top-0 bg-[#FAF9F6] z-10 border-b border-stone text-ink-soft text-[11px] uppercase">
+                    <tr>
+                      <th className="py-2.5 px-4">Keyword / Search Term</th>
+                      <th className="py-2.5 px-3">Type</th>
+                      <th className="py-2.5 px-3">Match</th>
+                      <th className="py-2.5 px-3">Brand</th>
+                      <th className="py-2.5 px-3">Campaign</th>
+                      <th className="py-2.5 px-3 text-right">Spend</th>
+                      <th className="py-2.5 px-3 text-right">Clicks</th>
+                      <th className="py-2.5 px-3 text-right">Orders</th>
+                      <th className="py-2.5 px-3 text-right">Sales</th>
+                      <th className="py-2.5 px-3 text-right">ACOS</th>
+                      <th className="py-2.5 px-3 text-right">ROAS</th>
+                      <th className="py-2.5 px-4">Diagnostic</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-stone">
+                    {filteredAmzKws.length === 0 ? (
+                      <tr>
+                        <td colSpan={12} className="py-8 text-center text-ink-soft">
+                          No Amazon keyword or search term rows match the current filter.
+                        </td>
+                      </tr>
+                    ) : (
+                      filteredAmzKws.slice(0, 150).map((k) => (
+                        <tr key={k.id} className={k.isWasted ? "bg-rust-tint/20" : "hover:bg-[#FAF9F6]/70"}>
+                          <td className="py-2.5 px-4 font-semibold text-ink">{k.keywordText}</td>
+                          <td className="py-2.5 px-3">
+                            <span
+                              className={`text-[10px] font-bold px-1.5 py-0.5 rounded ${
+                                k.targetingType === "SEARCH_TERM"
+                                  ? "bg-amber-tint text-amber border border-amber/20"
+                                  : "bg-slate-tint text-slate border border-slate/20"
+                              }`}
+                            >
+                              {k.targetingType === "SEARCH_TERM" ? "Search Term" : "Keyword"}
+                            </span>
+                          </td>
+                          <td className="py-2.5 px-3 font-mono text-[10.5px]">{k.matchType}</td>
+                          <td className="py-2.5 px-3 text-ink-soft">{k.brand}</td>
+                          <td className="py-2.5 px-3 text-ink-soft max-w-[180px] truncate" title={k.campaignName}>{k.campaignName}</td>
+                          <td className="py-2.5 px-3 text-right font-serif font-semibold">₹{k.spend.toLocaleString()}</td>
+                          <td className="py-2.5 px-3 text-right font-mono">{k.clicks}</td>
+                          <td className="py-2.5 px-3 text-right font-mono font-semibold">{k.orders}</td>
+                          <td className="py-2.5 px-3 text-right font-serif font-semibold text-green">₹{k.sales.toLocaleString()}</td>
+                          <td className="py-2.5 px-3 text-right font-mono">{k.acos != null ? `${k.acos}%` : "—"}</td>
+                          <td className="py-2.5 px-3 text-right font-serif font-bold">{k.roas != null ? `${k.roas}x` : "—"}</td>
+                          <td className="py-2.5 px-4">
+                            {k.isWasted ? (
+                              <span className="text-[10px] font-semibold px-2 py-0.5 rounded bg-rust-tint text-rust border border-rust/20">
+                                {k.wasteReason || "Negative Candidate"}
+                              </span>
+                            ) : k.orders > 0 && (k.roas ?? 0) >= 3 ? (
+                              <span className="text-[10px] font-semibold px-2 py-0.5 rounded bg-green-tint text-green border border-green/20">
+                                Harvest Exact
+                              </span>
+                            ) : (
+                              <span className="text-[10px] text-stone-dark font-mono">{k.status}</span>
+                            )}
+                          </td>
+                        </tr>
+                      ))
+                    )}
+                  </tbody>
+                </table>
+              </div>
+            </>
           )}
         </div>
       )}

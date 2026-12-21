@@ -1,4 +1,20 @@
+import zlib from "zlib";
 import { AdPlatformConnector, DateRange, AdAccount, RawCampaign, RawAdSet, RawMetric } from "./types";
+
+export interface RawAmazonKeywordRow {
+  campaignId: string;
+  campaignName: string;
+  adGroupName: string;
+  keywordText: string;
+  matchType: string;
+  targetingType: "KEYWORD" | "SEARCH_TERM";
+  status: string;
+  spend: number;
+  impressions: number;
+  clicks: number;
+  orders: number;
+  sales: number;
+}
 
 export class AmazonAdsConnector implements AdPlatformConnector {
   platformId = "amazon_ads";
@@ -253,6 +269,65 @@ export class AmazonAdsConnector implements AdPlatformConnector {
     return adSets;
   }
 
+  private async requestAndPollReport(
+    baseUrl: string,
+    headers: Record<string, string>,
+    endpoint: string,
+    body: Record<string, any>
+  ): Promise<any[]> {
+    try {
+      const reportRes = await fetch(`${baseUrl}${endpoint}`, {
+        method: "POST",
+        headers,
+        body: JSON.stringify(body)
+      });
+      if (!reportRes.ok) return [];
+
+      let reportInfo: any = await reportRes.json();
+      const reportId = reportInfo.reportId;
+
+      for (let attempt = 0; attempt < 10 && reportId && reportInfo.status !== "SUCCESS"; attempt++) {
+        if (reportInfo.status === "FAILURE") return [];
+        await new Promise((r) => setTimeout(r, 2000));
+        const pollRes = await fetch(`${baseUrl}/v2/reports/${reportId}`, { headers });
+        if (!pollRes.ok) break;
+        reportInfo = await pollRes.json();
+      }
+
+      if (reportInfo.status !== "SUCCESS" || !reportInfo.location) {
+        return [];
+      }
+
+      const dlRes = await fetch(reportInfo.location);
+      if (!dlRes.ok) return [];
+
+      const buf = Buffer.from(await dlRes.arrayBuffer());
+      const text =
+        buf.length >= 2 && buf[0] === 0x1f && buf[1] === 0x8b
+          ? zlib.gunzipSync(buf).toString("utf8")
+          : buf.toString("utf8");
+      const parsed = JSON.parse(text);
+      return Array.isArray(parsed) ? parsed : [];
+    } catch (e: any) {
+      console.warn(`Could not fetch Amazon report (${endpoint}):`, e.message);
+      return [];
+    }
+  }
+
+  private getRecentReportDates(dateRange: DateRange, maxDays = 14): Date[] {
+    const end = new Date(dateRange.end);
+    const start = new Date(dateRange.start);
+    const dates: Date[] = [];
+    const cursor = new Date(Date.UTC(end.getUTCFullYear(), end.getUTCMonth(), end.getUTCDate()));
+    const minUtc = new Date(Date.UTC(start.getUTCFullYear(), start.getUTCMonth(), start.getUTCDate()));
+
+    while (cursor >= minUtc && dates.length < maxDays) {
+      dates.push(new Date(cursor));
+      cursor.setUTCDate(cursor.getUTCDate() - 1);
+    }
+    return dates;
+  }
+
   async fetchDailyMetrics(accessToken: string, adAccountId: string, dateRange: DateRange, metadata?: any): Promise<RawMetric[]> {
     const baseUrl = this.getBaseUrl(metadata?.countryCode);
     const headers = {
@@ -263,42 +338,53 @@ export class AmazonAdsConnector implements AdPlatformConnector {
     };
 
     const metrics: RawMetric[] = [];
-    const dateStr = dateRange.end.toISOString().split("T")[0].replace(/-/g, "");
+    const days = this.getRecentReportDates(dateRange, 14);
 
-    try {
-      const reportRes = await fetch(`${baseUrl}/v2/sp/campaigns/report`, {
-        method: "POST",
-        headers,
-        body: JSON.stringify({
+    for (const day of days) {
+      const dateStr = day.toISOString().split("T")[0].replace(/-/g, "");
+      const [spRows, sbRows, sdRows] = await Promise.all([
+        this.requestAndPollReport(baseUrl, headers, "/v2/sp/campaigns/report", {
           recordType: "campaigns",
           reportDate: dateStr,
-          metrics: "cost,impressions,clicks,attributedConversions14d"
+          metrics: "campaignId,campaignName,cost,impressions,clicks,attributedConversions14d,attributedSales14d"
+        }),
+        this.requestAndPollReport(baseUrl, headers, "/v2/hsa/campaigns/report", {
+          recordType: "campaigns",
+          reportDate: dateStr,
+          metrics: "campaignId,campaignName,cost,impressions,clicks,attributedConversions14d,attributedSales14d"
+        }),
+        this.requestAndPollReport(baseUrl, headers, "/sd/campaigns/report", {
+          recordType: "campaigns",
+          reportDate: dateStr,
+          metrics: "campaignId,campaignName,cost,impressions,clicks,attributedConversions14d,attributedSales14d"
         })
-      });
-      if (reportRes.ok) {
-        const reportInfo = await reportRes.json();
-        if (reportInfo.status === "SUCCESS" && reportInfo.location) {
-          const dlRes = await fetch(reportInfo.location);
-          if (dlRes.ok) {
-            const reportData = await dlRes.json();
-            if (Array.isArray(reportData)) {
-              for (const r of reportData) {
-                metrics.push({
-                  adSetId: `amz_camp_${r.campaignId}`,
-                  date: new Date(dateRange.end),
-                  spend: Number(r.cost || 0),
-                  impressions: Number(r.impressions || 0),
-                  clicks: Number(r.clicks || 0),
-                  conversions: Number(r.attributedConversions14d || 0),
-                  rawResponse: r
-                });
-              }
-            }
+      ]);
+
+      for (const r of [...spRows, ...sbRows, ...sdRows]) {
+        const spend = Number(r.cost || 0);
+        const sales = Number(r.attributedSales14d || 0);
+        const orders = Number(r.attributedConversions14d || 0);
+        const acos = sales > 0 ? Math.round((spend / sales) * 1000) / 10 : null;
+        const roas = spend > 0 ? Math.round((sales / spend) * 100) / 100 : null;
+
+        metrics.push({
+          adSetId: `amz_camp_${r.campaignId}`,
+          date: new Date(day),
+          spend,
+          impressions: Number(r.impressions || 0),
+          clicks: Number(r.clicks || 0),
+          conversions: orders,
+          rawResponse: {
+            ...r,
+            orders,
+            sales,
+            acos,
+            roas,
+            conversions: orders,
+            source: "amazon_api"
           }
-        }
+        });
       }
-    } catch (e: any) {
-      console.warn("Could not request Amazon SP report:", e.message);
     }
 
     return metrics;
@@ -321,6 +407,97 @@ export class AmazonAdsConnector implements AdPlatformConnector {
       console.warn("Could not fetch Amazon SP keywords:", e.message);
       return [];
     }
+  }
+
+  async fetchKeywordAndSearchTermMetrics(
+    accessToken: string,
+    adAccountId: string,
+    dateRange: DateRange,
+    metadata?: any
+  ): Promise<RawAmazonKeywordRow[]> {
+    const baseUrl = this.getBaseUrl(metadata?.countryCode);
+    const headers = {
+      "Authorization": `Bearer ${accessToken}`,
+      "Amazon-Advertising-API-ClientId": this.clientId,
+      "Amazon-Advertising-API-Scope": adAccountId,
+      "Content-Type": "application/json"
+    };
+
+    const [spKeywordsMeta, spCampaigns, spAdGroups] = await Promise.all([
+      this.fetchKeywordMetrics(accessToken, adAccountId, metadata),
+      this.fetchCampaigns(accessToken, adAccountId, metadata),
+      this.fetchAdSets(accessToken, adAccountId, metadata)
+    ]);
+
+    const campNameMap = new Map<string, string>(spCampaigns.map((c) => [c.id, c.name]));
+    const adGroupNameMap = new Map<string, string>(spAdGroups.map((a) => [a.id, a.name]));
+    const kwStatusMap = new Map<string, string>();
+    for (const k of spKeywordsMeta) {
+      if (k.keywordId) {
+        kwStatusMap.set(String(k.keywordId), String(k.state || "ENABLED").toUpperCase());
+      }
+    }
+
+    const rows: RawAmazonKeywordRow[] = [];
+    const days = this.getRecentReportDates(dateRange, 14);
+
+    for (const day of days) {
+      const dateStr = day.toISOString().split("T")[0].replace(/-/g, "");
+      const [kwReport, stReport] = await Promise.all([
+        this.requestAndPollReport(baseUrl, headers, "/v2/sp/keywords/report", {
+          recordType: "keywords",
+          reportDate: dateStr,
+          metrics: "campaignId,campaignName,adGroupId,adGroupName,keywordId,keywordText,matchType,cost,impressions,clicks,attributedConversions14d,attributedSales14d"
+        }),
+        this.requestAndPollReport(baseUrl, headers, "/v2/sp/keywords/report", {
+          recordType: "keywords",
+          segment: "query",
+          reportDate: dateStr,
+          metrics: "campaignId,campaignName,adGroupId,adGroupName,keywordId,keywordText,matchType,query,cost,impressions,clicks,attributedConversions14d,attributedSales14d"
+        })
+      ]);
+
+      for (const r of kwReport) {
+        if (!r.keywordText) continue;
+        const cid = String(r.campaignId || "");
+        rows.push({
+          campaignId: cid ? `amz_${cid}` : `amz_kw_${String(r.campaignName || "unknown")}`,
+          campaignName: String(r.campaignName || campNameMap.get(cid) || "Amazon Campaign"),
+          adGroupName: String(r.adGroupName || adGroupNameMap.get(String(r.adGroupId || "")) || ""),
+          keywordText: String(r.keywordText).trim(),
+          matchType: String(r.matchType || "MANUAL").toUpperCase(),
+          targetingType: "KEYWORD",
+          status: kwStatusMap.get(String(r.keywordId || "")) || "ENABLED",
+          spend: Number(r.cost || 0),
+          impressions: Number(r.impressions || 0),
+          clicks: Number(r.clicks || 0),
+          orders: Number(r.attributedConversions14d || 0),
+          sales: Number(r.attributedSales14d || 0)
+        });
+      }
+
+      for (const r of stReport) {
+        const queryText = String(r.query || "").trim();
+        if (!queryText) continue;
+        const cid = String(r.campaignId || "");
+        rows.push({
+          campaignId: cid ? `amz_${cid}` : `amz_st_${String(r.campaignName || "unknown")}`,
+          campaignName: String(r.campaignName || campNameMap.get(cid) || "Amazon Campaign"),
+          adGroupName: String(r.adGroupName || adGroupNameMap.get(String(r.adGroupId || "")) || ""),
+          keywordText: queryText,
+          matchType: "SEARCH_TERM",
+          targetingType: "SEARCH_TERM",
+          status: kwStatusMap.get(String(r.keywordId || "")) || "ENABLED",
+          spend: Number(r.cost || 0),
+          impressions: Number(r.impressions || 0),
+          clicks: Number(r.clicks || 0),
+          orders: Number(r.attributedConversions14d || 0),
+          sales: Number(r.attributedSales14d || 0)
+        });
+      }
+    }
+
+    return rows;
   }
 
   async disconnect(connectionId: string) {}

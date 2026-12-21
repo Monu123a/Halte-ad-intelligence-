@@ -42,14 +42,18 @@ async function OverviewContent({
   const selectedPlatformFilter = searchParams.platform || "ALL";
   const filter = searchParams.filter;
 
+  const parseSafeDate = (raw?: string, endOfDay: boolean = false) => {
+    if (!raw) return undefined;
+    const d = new Date(raw.includes("T") ? raw : `${raw}T${endOfDay ? "23:59:59.999Z" : "00:00:00.000Z"}`);
+    return isNaN(d.getTime()) ? undefined : d;
+  };
+  const parsedFrom = parseSafeDate(from, false);
+  const parsedTo = parseSafeDate(to, true);
+
   const customRange = (range === "custom")
     ? {
-        from: from
-          ? new Date(from.includes("T") ? from : `${from}T00:00:00.000Z`)
-          : new Date(Date.now() - 30 * 24 * 60 * 60 * 1000),
-        to: to
-          ? new Date(to.includes("T") ? to : `${to}T23:59:59.999Z`)
-          : new Date(new Date().setHours(23, 59, 59, 999))
+        from: parsedFrom ?? new Date(Date.now() - 30 * 24 * 60 * 60 * 1000),
+        to: parsedTo ?? new Date(new Date().setHours(23, 59, 59, 999))
       }
     : undefined;
 

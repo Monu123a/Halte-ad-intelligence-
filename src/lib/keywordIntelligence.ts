@@ -81,6 +81,9 @@ export interface KeywordIntelligencePayload {
   };
   amazon: {
     keywordsAndSearchTerms: KeywordRow[];
+    targetedKeywords: KeywordRow[];
+    searchTerms: KeywordRow[];
+    wastedSearchTerms: KeywordRow[];
     strategyBreakdown: AmazonTargetingStrategyRow[];
     hasGranularKeywordReport: boolean;
   };
@@ -381,15 +384,22 @@ export async function getKeywordIntelligenceData(): Promise<KeywordIntelligenceP
 
   const mapRow = (m: typeof kwMetrics[0]): KeywordRow => {
     const spend = Number(m.spend);
-    const waste = m.platform === "GOOGLE"
-      ? classifyWaste({
-          campaignName: m.campaignName,
-          keywordText: m.keywordText,
-          clicks: m.clicks,
-          conversions: m.conversions,
-          spend
-        })
-      : { isWasted: spend >= 200 && m.orders === 0, reason: spend >= 200 && m.orders === 0 ? "High spend with 0 orders" : null };
+    let waste: { isWasted: boolean; reason: string | null };
+    if (m.platform === "GOOGLE") {
+      waste = classifyWaste({
+        campaignName: m.campaignName,
+        keywordText: m.keywordText,
+        clicks: m.clicks,
+        conversions: m.conversions,
+        spend
+      });
+    } else if (spend >= 150 && m.orders === 0) {
+      waste = { isWasted: true, reason: `Zero Orders (₹${Math.round(spend)} spent, ${m.clicks} clicks)` };
+    } else if (m.acos !== null && m.acos > 60 && spend >= 300) {
+      waste = { isWasted: true, reason: `High ACOS (${m.acos}% on ₹${Math.round(spend)} spend)` };
+    } else {
+      waste = { isWasted: false, reason: null };
+    }
 
     return {
       id: m.id,
@@ -446,8 +456,11 @@ export async function getKeywordIntelligenceData(): Promise<KeywordIntelligenceP
     };
   });
 
-  // Amazon Keyword/Search Term rows from uploaded reports
+  // Amazon Keyword/Search Term rows from API sync or uploaded reports
   const amazonKeywordsAndSearchTerms = kwMetrics.filter(m => m.platform === "AMAZON").map(mapRow);
+  const amazonTargetedKeywords = amazonKeywordsAndSearchTerms.filter(k => k.targetingType === "KEYWORD");
+  const amazonSearchTerms = amazonKeywordsAndSearchTerms.filter(k => k.targetingType === "SEARCH_TERM");
+  const amazonWastedSearchTerms = amazonKeywordsAndSearchTerms.filter(k => k.isWasted);
 
   // Amazon Strategy Breakdown across all campaigns
   const stratMap = new Map<string, { campaignsCount: number; spend: number; sales: number; impressions: number }>();
@@ -508,6 +521,9 @@ export async function getKeywordIntelligenceData(): Promise<KeywordIntelligenceP
     },
     amazon: {
       keywordsAndSearchTerms: amazonKeywordsAndSearchTerms,
+      targetedKeywords: amazonTargetedKeywords,
+      searchTerms: amazonSearchTerms,
+      wastedSearchTerms: amazonWastedSearchTerms,
       strategyBreakdown,
       hasGranularKeywordReport: amazonKeywordsAndSearchTerms.length > 0
     },

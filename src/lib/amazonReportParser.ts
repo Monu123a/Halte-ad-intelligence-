@@ -1,14 +1,24 @@
 import * as XLSX from "xlsx";
 import prisma from "@/lib/prisma";
 import { invalidateAmazonMetricsCache } from "@/lib/amazonMetrics";
+import { invalidateServicesCache } from "@/lib/services";
+import {
+  AmazonKeywordMetricInput,
+  detectAmazonBrand,
+  loadAmazonBrandContext,
+  pMap,
+  upsertAmazonKeywords
+} from "@/lib/amazonShared";
 
 export interface ParsedAmazonRow {
   date: Date;
+  hasExplicitDate: boolean;
   campaignName: string;
   adGroupName: string;
   campaignType: string;
   status: string;
   keywordText: string | null;
+  searchTermText: string | null;
   matchType: string | null;
   targetingType: "KEYWORD" | "SEARCH_TERM" | null;
   impressions: number;
@@ -70,12 +80,12 @@ export function parseAmazonReportBuffer(buffer: Buffer): ParsedAmazonRow[] {
 
     // Parse date (supports Date object, Excel serial number, or date string - strictly for daily breakdown, NOT campaign start date)
     const getDateRaw = () => {
-      for (const k of ["Date", "Day", "Report Date"]) {
+      for (const k of ["Date", "Day", "Report Date", "Start Date"]) {
         if (r[k] !== undefined && r[k] !== "") return r[k];
       }
       for (const rk of rowKeys) {
         const normRk = normalize(rk);
-        if (normRk === "date" || normRk === "day" || normRk === "reportdate") {
+        if (normRk === "date" || normRk === "day" || normRk === "reportdate" || normRk === "startdate") {
           if (r[rk] !== undefined && r[rk] !== "") return r[rk];
         }
       }
@@ -83,24 +93,29 @@ export function parseAmazonReportBuffer(buffer: Buffer): ParsedAmazonRow[] {
     };
     const dateRaw = getDateRaw();
     let rowDate = new Date();
+    let hasExplicitDate = false;
     if (dateRaw) {
       if (typeof dateRaw === "number" && dateRaw > 20000 && dateRaw < 70000) {
         // Excel serial date format
         rowDate = new Date((dateRaw - 25569) * 86400 * 1000);
+        hasExplicitDate = true;
       } else if (typeof dateRaw === "string") {
         const trimmed = dateRaw.trim();
         const parts = trimmed.split(/[\/\-\.]/);
         if (parts.length === 3 && parts[2].length === 4 && parseInt(parts[0], 10) > 12) {
           // DD/MM/YYYY format
           rowDate = new Date(parseInt(parts[2], 10), parseInt(parts[1], 10) - 1, parseInt(parts[0], 10));
+          hasExplicitDate = !isNaN(rowDate.getTime());
         } else {
           const d = new Date(trimmed);
           if (!isNaN(d.getTime())) {
             rowDate = d;
+            hasExplicitDate = true;
           }
         }
       } else if (dateRaw instanceof Date && !isNaN(dateRaw.getTime())) {
         rowDate = dateRaw;
+        hasExplicitDate = true;
       }
     }
 
@@ -113,16 +128,21 @@ export function parseAmazonReportBuffer(buffer: Buffer): ParsedAmazonRow[] {
     const rawTargeting = getVal("Targeting");
     const targetingIsMode = typeof rawTargeting === "string" && ["manual", "automatic", "auto"].includes(rawTargeting.trim().toLowerCase());
 
-    let keywordText: string | null = null;
+    const searchTermText = searchTermVal ? String(searchTermVal).trim() : null;
+    const explicitKeyword = keywordVal
+      ? String(keywordVal).trim()
+      : rawTargeting && !targetingIsMode
+      ? String(rawTargeting).trim()
+      : null;
+
+    let keywordText: string | null = explicitKeyword;
     let targetingType: "KEYWORD" | "SEARCH_TERM" | null = null;
-    if (searchTermVal) {
-      keywordText = String(searchTermVal).trim();
+    if (searchTermText) {
       targetingType = "SEARCH_TERM";
-    } else if (keywordVal) {
-      keywordText = String(keywordVal).trim();
-      targetingType = "KEYWORD";
-    } else if (rawTargeting && !targetingIsMode) {
-      keywordText = String(rawTargeting).trim();
+      if (!keywordText) {
+        keywordText = searchTermText;
+      }
+    } else if (explicitKeyword) {
       targetingType = "KEYWORD";
     }
 
@@ -143,18 +163,20 @@ export function parseAmazonReportBuffer(buffer: Buffer): ParsedAmazonRow[] {
     const orders = Math.round(cleanNum(getVal("7 Day Total Orders", "14 Day Total Orders", "Total Orders", "Orders", "Units")));
     const sales = cleanNum(getVal("7 Day Total Sales", "14 Day Total Sales", "Total Sales", "Sales"));
 
-    const ctr = impressions > 0 ? (clicks / impressions) * 100 : cleanNum(getVal("CTR", "Click-Through Rate"));
+    const ctr = impressions > 0 ? (clicks / impressions) * 100 : cleanNum(getVal("CTR", "Click-Through Rate", "Click-Thru Rate"));
     const cpc = clicks > 0 ? spend / clicks : cleanNum(getVal("CPC", "Cost Per Click"));
-    const acos = sales > 0 ? (spend / sales) * 100 : cleanNum(getVal("ACOS"));
-    const roas = spend > 0 ? sales / spend : cleanNum(getVal("ROAS"));
+    const acos = sales > 0 ? (spend / sales) * 100 : cleanNum(getVal("ACOS", "Total Advertising Cost of Sales"));
+    const roas = spend > 0 ? sales / spend : cleanNum(getVal("ROAS", "Total Return on Advertising Spend"));
 
     parsed.push({
       date: rowDate,
+      hasExplicitDate,
       campaignName: String(campaignName).trim(),
       adGroupName,
       campaignType: String(campaignType).trim(),
       status: String(status).toUpperCase(),
       keywordText,
+      searchTermText,
       matchType,
       targetingType,
       impressions,
@@ -178,6 +200,21 @@ export async function ingestAmazonReportRows(rows: ParsedAmazonRow[], sourceLabe
     throw new Error("No valid campaign rows found in the report");
   }
 
+  const hasKeywordRows = rows.some((r) => Boolean(r.keywordText || r.searchTermText));
+  const hasExplicitDates = rows.some((r) => r.hasExplicitDate);
+  const isSummaryKeywordOnlyUpload = hasKeywordRows && !hasExplicitDates;
+
+  const existingConn = await prisma.adConnection.findUnique({
+    where: { platformAccountId: "amz_in_store" },
+    select: { metadata: true, accessTokenEnc: true }
+  });
+  let prevMeta: Record<string, any> = {};
+  if (existingConn?.metadata) {
+    try {
+      prevMeta = JSON.parse(existingConn.metadata);
+    } catch {}
+  }
+
   // 1. Ensure Amazon AdConnection exists
   const conn = await prisma.adConnection.upsert({
     where: { platformAccountId: "amz_in_store" },
@@ -186,7 +223,14 @@ export async function ingestAmazonReportRows(rows: ParsedAmazonRow[], sourceLabe
       isEnabled: true,
       lastSyncedAt: new Date(),
       label: sourceLabel,
-      platform: "AMAZON"
+      platform: "AMAZON",
+      metadata: JSON.stringify({
+        ...prevMeta,
+        ingestionMode: existingConn?.accessTokenEnc?.includes(":") ? "oauth" : "manual",
+        lastReportUploadedAt: new Date().toISOString(),
+        lastReportFileName: sourceLabel,
+        hasKeywordReport: Boolean(prevMeta.hasKeywordReport || hasKeywordRows)
+      })
     },
     create: {
       platformAccountId: "amz_in_store",
@@ -195,78 +239,27 @@ export async function ingestAmazonReportRows(rows: ParsedAmazonRow[], sourceLabe
       status: "CONNECTED",
       isEnabled: true,
       accessTokenEnc: "manual_ingestion_active",
-      lastSyncedAt: new Date()
+      lastSyncedAt: new Date(),
+      metadata: JSON.stringify({
+        ingestionMode: "manual",
+        lastReportUploadedAt: new Date().toISOString(),
+        lastReportFileName: sourceLabel,
+        hasKeywordReport: hasKeywordRows
+      })
     }
   });
 
   // 2. Prepare Brand Mapping Lookups
-  const brands = await prisma.brand.findMany();
-  const history = await prisma.salesHistory.findMany({
-    select: { brand: true, subCategory: true }
-  });
-  
-  const defaultCategoryBrandMap: Record<string, string> = {
-    brushcutter: "BKR",
-    chainsaw: "BKR",
-    lawnmower: "BKR",
-    fogger: "BKR",
-    trimmer: "BKR",
-    trimmerline: "BKR",
-    cutter: "BKR",
-    tiller: "BKR",
-    bkr: "BKR",
-    gardena: "Gardena",
-    hose: "Gardena",
-    hosereel: "Gardena",
-    hosecart: "Gardena",
-    hosestand: "Gardena",
-    sprayer: "Gardena",
-    watering: "Gardena",
-    velcro: "Velcro",
-    mountingtape: "Velcro",
-    cord: "Velcro",
-    gorilla: "Gorilla",
-  };
-
-  const productToBrandMap = new Map<string, string>(Object.entries(defaultCategoryBrandMap));
-  history.forEach(h => {
-    if (h.subCategory && h.brand) productToBrandMap.set(h.subCategory.toLowerCase(), h.brand);
-  });
-
-  // Helper for bounded parallel execution
-  const pMap = async <T, R>(items: T[], fn: (item: T) => Promise<R>, concurrency = 12): Promise<R[]> => {
-    const results: R[] = [];
-    for (let i = 0; i < items.length; i += concurrency) {
-      const chunk = items.slice(i, i + concurrency);
-      const chunkRes = await Promise.all(chunk.map(fn));
-      results.push(...chunkRes);
-    }
-    return results;
-  };
+  const { brands, productToBrandMap } = await loadAmazonBrandContext();
 
   // 3. Group rows by campaign
   const campaignNames = Array.from(new Set(rows.map(r => r.campaignName)));
+  const allKeywordInputs: AmazonKeywordMetricInput[] = [];
 
   await pMap(campaignNames, async (cName) => {
     const cRows = rows.filter(r => r.campaignName === cName);
-    const searchString = cName.toLowerCase();
-    let detectedBrand: string | null = null;
-    const matchedProducts = new Set<string>();
+    const { detectedBrand, brandPageId, matchedProducts } = detectAmazonBrand(cName, brands, productToBrandMap);
 
-    for (const [product, brandName] of Array.from(productToBrandMap.entries())) {
-      if (searchString.includes(product)) {
-        detectedBrand = brandName;
-        matchedProducts.add(product);
-      }
-    }
-
-    for (const b of brands) {
-      if (searchString.includes(b.name.toLowerCase())) {
-        detectedBrand = b.name;
-      }
-    }
-
-    const brandObj = detectedBrand ? brands.find(b => b.name === detectedBrand) : null;
     const rawCampId = cRows[0].raw?.["Campaign ID"] || cRows[0].raw?.["Campaign Id"] || cRows[0].raw?.["campaignId"];
     const nameHash = Buffer.from(cName).toString("hex").slice(0, 8);
     const cleanId = cName.replace(/[^a-zA-Z0-9_-]/g, "_").toLowerCase().substring(0, 45);
@@ -278,8 +271,8 @@ export async function ingestAmazonReportRows(rows: ParsedAmazonRow[], sourceLabe
       update: {
         name: cName,
         objective: cRows[0].campaignType,
-        brandPageId: brandObj?.pageId,
-        products: Array.from(matchedProducts)
+        brandPageId,
+        products: matchedProducts
       },
       create: {
         platformCampaignId,
@@ -287,8 +280,8 @@ export async function ingestAmazonReportRows(rows: ParsedAmazonRow[], sourceLabe
         objective: cRows[0].campaignType,
         format: cRows[0].campaignType,
         adConnectionId: conn.id,
-        brandPageId: brandObj?.pageId,
-        products: Array.from(matchedProducts)
+        brandPageId,
+        products: matchedProducts
       }
     });
 
@@ -304,127 +297,132 @@ export async function ingestAmazonReportRows(rows: ParsedAmazonRow[], sourceLabe
       }
     });
 
-    // Aggregate Daily Metrics by date so multi-keyword reports sum cleanly per campaign/day
+    // Aggregate Daily Metrics by date and collect Keyword / Search Term rows for batch aggregation
     const byDate = new Map<string, { date: Date; spend: number; impressions: number; clicks: number; orders: number; sales: number }>();
     for (const r of cRows) {
-      const metricDate = new Date(r.date.getFullYear(), r.date.getMonth(), r.date.getDate());
-      const dKey = metricDate.toISOString();
-      const cur = byDate.get(dKey) || { date: metricDate, spend: 0, impressions: 0, clicks: 0, orders: 0, sales: 0 };
-      cur.spend += r.spend;
-      cur.impressions += r.impressions;
-      cur.clicks += r.clicks;
-      cur.orders += r.orders;
-      cur.sales += r.sales;
-      byDate.set(dKey, cur);
+      if (!isSummaryKeywordOnlyUpload) {
+        const metricDate = new Date(r.date.getFullYear(), r.date.getMonth(), r.date.getDate());
+        const dKey = metricDate.toISOString();
+        const cur = byDate.get(dKey) || { date: metricDate, spend: 0, impressions: 0, clicks: 0, orders: 0, sales: 0 };
+        cur.spend += r.spend;
+        cur.impressions += r.impressions;
+        cur.clicks += r.clicks;
+        cur.orders += r.orders;
+        cur.sales += r.sales;
+        byDate.set(dKey, cur);
+      }
 
-      // Persist granular keyword / search-term targeting rows when present
-      if (r.keywordText && r.targetingType) {
-        const kwAcos = r.sales > 0 ? Math.round((r.spend / r.sales) * 1000) / 10 : null;
-        const kwRoas = r.spend > 0 ? Math.round((r.sales / r.spend) * 100) / 100 : null;
-        await prisma.keywordMetric.upsert({
-          where: {
-            adConnectionId_platform_campaignId_adGroupName_keywordText_matchType_targetingType_dateWindow: {
-              adConnectionId: conn.id,
-              platform: "AMAZON",
-              campaignId: platformCampaignId,
-              adGroupName: r.adGroupName || "",
-              keywordText: r.keywordText,
-              matchType: r.matchType || "MANUAL",
-              targetingType: r.targetingType,
-              dateWindow: "30d"
-            }
-          },
-          update: {
-            campaignName: cName,
-            status: r.status,
-            brand: detectedBrand || "Halte / General",
-            spend: r.spend,
-            impressions: r.impressions,
-            clicks: r.clicks,
-            conversions: r.orders,
-            sales: r.sales,
-            orders: r.orders,
-            ctr: r.ctr,
-            cpc: r.cpc,
-            acos: kwAcos,
-            roas: kwRoas
-          },
-          create: {
-            adConnectionId: conn.id,
-            platform: "AMAZON",
-            campaignId: platformCampaignId,
-            campaignName: cName,
-            adGroupName: r.adGroupName || "",
-            keywordText: r.keywordText,
-            matchType: r.matchType || "MANUAL",
-            targetingType: r.targetingType,
-            status: r.status,
-            brand: detectedBrand || "Halte / General",
-            spend: r.spend,
-            impressions: r.impressions,
-            clicks: r.clicks,
-            conversions: r.orders,
-            sales: r.sales,
-            orders: r.orders,
-            ctr: r.ctr,
-            cpc: r.cpc,
-            acos: kwAcos,
-            roas: kwRoas,
-            dateWindow: "30d"
-          }
+      if (r.searchTermText) {
+        allKeywordInputs.push({
+          campaignId: platformCampaignId,
+          campaignName: cName,
+          adGroupName: r.adGroupName || "",
+          keywordText: r.searchTermText,
+          matchType: "SEARCH_TERM",
+          targetingType: "SEARCH_TERM",
+          status: r.status,
+          brand: detectedBrand,
+          spend: r.spend,
+          impressions: r.impressions,
+          clicks: r.clicks,
+          orders: r.orders,
+          sales: r.sales,
+          dateWindow: "30d"
+        });
+      }
+
+      if (r.keywordText && (!r.searchTermText || r.keywordText.toLowerCase() !== r.searchTermText.toLowerCase())) {
+        allKeywordInputs.push({
+          campaignId: platformCampaignId,
+          campaignName: cName,
+          adGroupName: r.adGroupName || "",
+          keywordText: r.keywordText,
+          matchType: r.matchType || "MANUAL",
+          targetingType: "KEYWORD",
+          status: r.status,
+          brand: detectedBrand,
+          spend: r.spend,
+          impressions: r.impressions,
+          clicks: r.clicks,
+          orders: r.orders,
+          sales: r.sales,
+          dateWindow: "30d"
         });
       }
     }
 
-    // Upsert Daily Metrics for this campaign (skip overwriting if only keyword rows with 0 camp spend? No, sum matches report)
-    for (const agg of Array.from(byDate.values())) {
-      const aggAcos = agg.sales > 0 ? Math.round((agg.spend / agg.sales) * 1000) / 10 : null;
-      const aggRoas = agg.spend > 0 ? Math.round((agg.sales / agg.spend) * 100) / 100 : null;
-      await prisma.dailyMetric.upsert({
-        where: {
-          adSetId_date: {
-            adSetId: adSet.id,
-            date: agg.date
-          }
-        },
-        update: {
-          spend: agg.spend,
-          impressions: agg.impressions,
-          clicks: agg.clicks,
-          rawResponse: {
-            orders: agg.orders,
-            sales: agg.sales,
-            acos: aggAcos,
-            roas: aggRoas,
-            conversions: agg.orders,
-            source: "amazon_report"
-          }
-        },
-        create: {
-          adSetId: adSet.id,
-          date: agg.date,
-          spend: agg.spend,
-          impressions: agg.impressions,
-          clicks: agg.clicks,
-          rawResponse: {
-            orders: agg.orders,
-            sales: agg.sales,
-            acos: aggAcos,
-            roas: aggRoas,
-            conversions: agg.orders,
-            source: "amazon_report"
-          }
+    // Upsert Daily Metrics unless this was a dateless keyword/search-term summary report
+    if (!isSummaryKeywordOnlyUpload) {
+      for (const agg of Array.from(byDate.values())) {
+        const aggAcos = agg.sales > 0 ? Math.round((agg.spend / agg.sales) * 1000) / 10 : null;
+        const aggRoas = agg.spend > 0 ? Math.round((agg.sales / agg.spend) * 100) / 100 : null;
+        const existingDaily = await prisma.dailyMetric.findUnique({
+          where: { adSetId_date: { adSetId: adSet.id, date: agg.date } },
+          select: { spend: true, rawResponse: true }
+        });
+
+        // Do not downgrade an existing campaign-summary row with a partial keyword-only report on the same date
+        const existingSource = (existingDaily?.rawResponse as any)?.source;
+        if (
+          hasKeywordRows &&
+          existingDaily &&
+          existingSource === "amazon_report" &&
+          Number(existingDaily.spend) > agg.spend
+        ) {
+          continue;
         }
-      });
+
+        await prisma.dailyMetric.upsert({
+          where: {
+            adSetId_date: {
+              adSetId: adSet.id,
+              date: agg.date
+            }
+          },
+          update: {
+            spend: agg.spend,
+            impressions: agg.impressions,
+            clicks: agg.clicks,
+            rawResponse: {
+              orders: agg.orders,
+              sales: agg.sales,
+              acos: aggAcos,
+              roas: aggRoas,
+              conversions: agg.orders,
+              source: hasKeywordRows ? "amazon_keyword_report" : "amazon_report"
+            }
+          },
+          create: {
+            adSetId: adSet.id,
+            date: agg.date,
+            spend: agg.spend,
+            impressions: agg.impressions,
+            clicks: agg.clicks,
+            rawResponse: {
+              orders: agg.orders,
+              sales: agg.sales,
+              acos: aggAcos,
+              roas: aggRoas,
+              conversions: agg.orders,
+              source: hasKeywordRows ? "amazon_keyword_report" : "amazon_report"
+            }
+          }
+        });
+      }
     }
   }, 12);
 
+  // 4. Aggregate & upsert all Amazon Keyword & Search Term rows
+  const kwSummary = await upsertAmazonKeywords(conn.id, allKeywordInputs, brands, productToBrandMap, "30d");
+
   invalidateAmazonMetricsCache();
+  invalidateServicesCache();
 
   return {
     connectionId: conn.id,
     campaignsCount: campaignNames.length,
     rowsIngested: rows.length,
-    keywordsIngested: rows.filter(r => Boolean(r.keywordText)).length
+    keywordsIngested: kwSummary.keywordsCount,
+    searchTermsIngested: kwSummary.searchTermsCount
   };
 }
