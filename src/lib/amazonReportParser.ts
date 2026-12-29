@@ -4,10 +4,12 @@ import { invalidateAmazonMetricsCache } from "@/lib/amazonMetrics";
 import { invalidateServicesCache } from "@/lib/services";
 import {
   AmazonKeywordMetricInput,
+  AmazonTimingMetricInput,
   detectAmazonBrand,
   loadAmazonBrandContext,
   pMap,
-  upsertAmazonKeywords
+  upsertAmazonKeywords,
+  upsertAmazonTimingMetrics
 } from "@/lib/amazonShared";
 
 export interface ParsedAmazonRow {
@@ -21,6 +23,15 @@ export interface ParsedAmazonRow {
   searchTermText: string | null;
   matchType: string | null;
   targetingType: "KEYWORD" | "SEARCH_TERM" | null;
+  bidAmount: number | null;
+  biddingStrategy: string | null;
+  suggestedBidLow: number | null;
+  suggestedBidHigh: number | null;
+  topImpressionPct: number | null;
+  impressionShare: number | null;
+  placement: string | null;
+  hourOfDay: number | null;
+  dayOfWeekName: string | null;
   impressions: number;
   clicks: number;
   spend: number;
@@ -157,6 +168,41 @@ export function parseAmazonReportBuffer(buffer: Buffer): ParsedAmazonRow[] {
       return isNaN(n) ? 0 : n;
     };
 
+    const cleanOptNum = (val: any): number | null => {
+      if (val === undefined || val === null || val === "") return null;
+      if (typeof val === "number") return isNaN(val) ? null : val;
+      const cleaned = String(val).replace(/[^0-9.-]/g, "");
+      if (!cleaned) return null;
+      const n = parseFloat(cleaned);
+      return isNaN(n) ? null : n;
+    };
+
+    const bidAmount = cleanOptNum(getVal("Bid", "Keyword Bid", "Max Bid", "Ad Group Default Bid", "CPC Bid"));
+    const biddingStrategyVal = getVal("Campaign Bidding Strategy", "Bidding Strategy", "Bidding strategy");
+    const biddingStrategy = biddingStrategyVal ? String(biddingStrategyVal).trim() : null;
+    const suggestedBidLow = cleanOptNum(getVal("Suggested Bid (Low)", "Suggested Bid Low", "Suggested Bid"));
+    const suggestedBidHigh = cleanOptNum(getVal("Suggested Bid (High)", "Suggested Bid High"));
+    const topImpressionPct = cleanOptNum(getVal("Top-of-search IS", "Top-of-search Impression Share", "Top Impression Share"));
+    const impressionShare = cleanOptNum(getVal("Impression Share", "Search Impression Share"));
+    const placementVal = getVal("Placement", "Placement Type");
+    const placement = placementVal ? String(placementVal).trim() : null;
+
+    const rawHourVal = getVal("Hour", "Hour of Day", "Start Time", "Time of Day", "Time");
+    let hourOfDay: number | null = null;
+    if (rawHourVal !== null) {
+      const hourStr = String(rawHourVal).trim();
+      const hm = hourStr.match(/^(\d{1,2})(?::\d{2})?(?:\s*(am|pm))?/i);
+      if (hm) {
+        let h = parseInt(hm[1], 10);
+        const mer = hm[2]?.toLowerCase();
+        if (mer === "pm" && h < 12) h += 12;
+        if (mer === "am" && h === 12) h = 0;
+        if (h >= 0 && h <= 23) hourOfDay = h;
+      }
+    }
+    const rawDayVal = getVal("Day of Week", "Weekday");
+    const dayOfWeekName = rawDayVal ? String(rawDayVal).trim() : null;
+
     const impressions = Math.round(cleanNum(getVal("Impressions", "Impression")));
     const clicks = Math.round(cleanNum(getVal("Clicks", "Click")));
     const spend = cleanNum(getVal("Spend", "Total cost", "Cost"));
@@ -179,6 +225,15 @@ export function parseAmazonReportBuffer(buffer: Buffer): ParsedAmazonRow[] {
       searchTermText,
       matchType,
       targetingType,
+      bidAmount,
+      biddingStrategy,
+      suggestedBidLow,
+      suggestedBidHigh,
+      topImpressionPct,
+      impressionShare,
+      placement,
+      hourOfDay,
+      dayOfWeekName,
       impressions,
       clicks,
       spend,
@@ -255,6 +310,12 @@ export async function ingestAmazonReportRows(rows: ParsedAmazonRow[], sourceLabe
   // 3. Group rows by campaign
   const campaignNames = Array.from(new Set(rows.map(r => r.campaignName)));
   const allKeywordInputs: AmazonKeywordMetricInput[] = [];
+  const allTimingInputs: AmazonTimingMetricInput[] = [];
+  const dayNames = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
+  const resolveDayIdx = (name: string): number => {
+    const n = name.trim().toLowerCase();
+    return dayNames.findIndex((d) => d.toLowerCase().startsWith(n.slice(0, 3)));
+  };
 
   await pMap(campaignNames, async (cName) => {
     const cRows = rows.filter(r => r.campaignName === cName);
@@ -327,6 +388,13 @@ export async function ingestAmazonReportRows(rows: ParsedAmazonRow[], sourceLabe
           clicks: r.clicks,
           orders: r.orders,
           sales: r.sales,
+          bidAmount: r.bidAmount,
+          biddingStrategy: r.biddingStrategy,
+          suggestedBidLow: r.suggestedBidLow,
+          suggestedBidHigh: r.suggestedBidHigh,
+          topImpressionPct: r.topImpressionPct,
+          impressionShare: r.impressionShare,
+          placement: r.placement,
           dateWindow: "30d"
         });
       }
@@ -346,8 +414,55 @@ export async function ingestAmazonReportRows(rows: ParsedAmazonRow[], sourceLabe
           clicks: r.clicks,
           orders: r.orders,
           sales: r.sales,
+          bidAmount: r.bidAmount,
+          biddingStrategy: r.biddingStrategy,
+          suggestedBidLow: r.suggestedBidLow,
+          suggestedBidHigh: r.suggestedBidHigh,
+          topImpressionPct: r.topImpressionPct,
+          impressionShare: r.impressionShare,
+          placement: r.placement,
           dateWindow: "30d"
         });
+      }
+
+      if (r.hourOfDay !== null) {
+        allTimingInputs.push({
+          granularity: "HOUR_OF_DAY",
+          campaignId: "ALL",
+          campaignName: "All Amazon Campaigns",
+          brand: "All Brands",
+          dayOfWeek: -1,
+          dayName: null,
+          hourOfDay: r.hourOfDay,
+          endHour: r.hourOfDay + 1,
+          spend: r.spend,
+          impressions: r.impressions,
+          clicks: r.clicks,
+          orders: r.orders,
+          sales: r.sales,
+          dateWindow: "30d"
+        });
+      }
+
+      if (r.dayOfWeekName || r.hasExplicitDate) {
+        const dIdx = r.dayOfWeekName ? resolveDayIdx(r.dayOfWeekName) : r.date.getDay();
+        if (dIdx >= 0) {
+          allTimingInputs.push({
+            granularity: "DAY_OF_WEEK",
+            campaignId: "ALL",
+            campaignName: "All Amazon Campaigns",
+            brand: "All Brands",
+            dayOfWeek: dIdx,
+            dayName: dayNames[dIdx],
+            hourOfDay: -1,
+            spend: r.spend,
+            impressions: r.impressions,
+            clicks: r.clicks,
+            orders: r.orders,
+            sales: r.sales,
+            dateWindow: "30d"
+          });
+        }
       }
     }
 
@@ -414,6 +529,7 @@ export async function ingestAmazonReportRows(rows: ParsedAmazonRow[], sourceLabe
 
   // 4. Aggregate & upsert all Amazon Keyword & Search Term rows
   const kwSummary = await upsertAmazonKeywords(conn.id, allKeywordInputs, brands, productToBrandMap, "30d");
+  const timingCount = await upsertAmazonTimingMetrics(conn.id, allTimingInputs, "30d");
 
   invalidateAmazonMetricsCache();
   invalidateServicesCache();
@@ -423,6 +539,7 @@ export async function ingestAmazonReportRows(rows: ParsedAmazonRow[], sourceLabe
     campaignsCount: campaignNames.length,
     rowsIngested: rows.length,
     keywordsIngested: kwSummary.keywordsCount,
-    searchTermsIngested: kwSummary.searchTermsCount
+    searchTermsIngested: kwSummary.searchTermsCount,
+    timingRecordsIngested: timingCount
   };
 }

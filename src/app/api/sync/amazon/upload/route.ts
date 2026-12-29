@@ -31,6 +31,7 @@ export async function POST(req: Request) {
     const parts = [`${result.campaignsCount} Amazon campaigns`, `${result.rowsIngested} rows`];
     if (result.keywordsIngested > 0) parts.push(`${result.keywordsIngested} targeted keywords`);
     if (result.searchTermsIngested > 0) parts.push(`${result.searchTermsIngested} customer search terms`);
+    if ((result.timingRecordsIngested || 0) > 0) parts.push(`${result.timingRecordsIngested} timing records`);
 
     return NextResponse.json({
       success: true,

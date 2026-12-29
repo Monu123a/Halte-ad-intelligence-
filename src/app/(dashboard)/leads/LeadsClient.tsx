@@ -20,7 +20,9 @@ export default function LeadsClient({
   availableAdSets = [],
   isAdmin = false,
   initialUsers = [],
-  currentUserId
+  currentUserId,
+  latestLeadAt = null,
+  totalLeadsCount = 0
 }: { 
   initialLeads: any[]; 
   currentTag: string; 
@@ -28,6 +30,8 @@ export default function LeadsClient({
   isAdmin?: boolean;
   initialUsers?: UserItem[];
   currentUserId?: string;
+  latestLeadAt?: string | null;
+  totalLeadsCount?: number;
 }) {
   const [leads, setLeads] = useState(initialLeads);
   const [importing, setImporting] = useState(false);
@@ -404,7 +408,7 @@ export default function LeadsClient({
         </Link>
       </div>
 
-      <div className="flex justify-between items-end mb-8 border-b border-stone pb-5">
+      <div className="flex justify-between items-end mb-6 border-b border-stone pb-5">
         <div>
           <h1 className="font-serif text-[30px] m-0 mb-1 font-semibold">Lead Tagging</h1>
           <p className="m-0 text-[13.5px] text-ink-soft">WhatsApp inquiries &amp; website leads — tag each against campaigns</p>
@@ -429,10 +433,26 @@ export default function LeadsClient({
             <span>↓</span> Export to Excel
           </button>
           <div className="text-[12.5px] border border-stone px-4 py-1.5 text-ink-soft bg-card rounded-md font-mono">
-            {leads.length} leads
+            {leads.length} leads {totalLeadsCount > 0 && currentTag !== "ALL" ? `(${totalLeadsCount} total)` : ""}
           </div>
         </div>
       </div>
+
+      {(() => {
+        if (!latestLeadAt) return null;
+        const hoursSinceLast = (Date.now() - new Date(latestLeadAt).getTime()) / (1000 * 60 * 60);
+        if (hoursSinceLast < 48) return null;
+        const lastDateStr = new Date(latestLeadAt).toLocaleDateString("en-IN", { day: "numeric", month: "short", year: "numeric" });
+        return (
+          <div className="mb-5 p-3.5 rounded-md border border-amber/40 bg-amber-tint/70 text-[12px] flex flex-wrap items-center justify-between gap-3">
+            <div className="text-ink">
+              <strong className="text-amber">⚠️ WhatsApp Webhook Feed Paused Since {lastDateStr}:</strong>{" "}
+              Showing all {totalLeadsCount || leads.length} synced leads from database, but no new automated WhatsApp webhook events have reached{" "}
+              <code className="px-1.5 py-0.5 rounded bg-white border border-stone font-mono text-[11px]">/api/webhooks/leads</code> after {lastDateStr}. Re-link your Evolution API / WhatsApp webhook or upload new leads via Excel/CSV below.
+            </div>
+          </div>
+        );
+      })()}
 
 
       <div className="card-base p-6 mb-7 flex flex-col md:flex-row justify-between items-start md:items-center gap-4 bg-amber-tint border-[#e3d3a8]">

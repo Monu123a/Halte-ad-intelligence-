@@ -15,7 +15,9 @@ import {
   ExternalLink,
   UploadCloud,
   Loader2,
-  CheckCircle2
+  CheckCircle2,
+  Clock,
+  Sliders
 } from "lucide-react";
 
 export function KeywordGeoResearchPanel({
@@ -25,8 +27,8 @@ export function KeywordGeoResearchPanel({
   platform: "GOOGLE" | "AMAZON";
   data?: KeywordIntelligencePayload;
 }) {
-  const [googleTab, setGoogleTab] = useState<"KEYWORDS" | "SEARCH_TERMS" | "GEO" | "RESEARCH">("KEYWORDS");
-  const [amazonTab, setAmazonTab] = useState<"STRATEGY" | "KEYWORDS" | "RESEARCH">(
+  const [googleTab, setGoogleTab] = useState<"KEYWORDS" | "SEARCH_TERMS" | "TIMING" | "GEO" | "RESEARCH">("KEYWORDS");
+  const [amazonTab, setAmazonTab] = useState<"STRATEGY" | "KEYWORDS" | "TIMING" | "RESEARCH">(
     data?.amazon.hasGranularKeywordReport ? "KEYWORDS" : "STRATEGY"
   );
   const [amazonKwSubFilter, setAmazonKwSubFilter] = useState<"ALL" | "KEYWORD" | "SEARCH_TERM" | "WASTED">("ALL");
@@ -152,6 +154,14 @@ export function KeywordGeoResearchPanel({
               ⚠️ Search Terms &amp; Waste ({filteredSearchTerms.length})
             </button>
             <button
+              onClick={() => setGoogleTab("TIMING")}
+              className={`px-3 py-1.5 rounded text-[11.5px] font-semibold transition-all ${
+                googleTab === "TIMING" ? "bg-indigo-700 text-white" : "bg-card text-ink-soft border border-stone hover:text-ink"
+              }`}
+            >
+              ⏰ Timing &amp; Ad Schedule ({data.google.timingByHour.length}h)
+            </button>
+            <button
               onClick={() => setGoogleTab("GEO")}
               className={`px-3 py-1.5 rounded text-[11.5px] font-semibold transition-all ${
                 googleTab === "GEO" ? "bg-green text-white" : "bg-card text-ink-soft border border-stone hover:text-ink"
@@ -182,67 +192,124 @@ export function KeywordGeoResearchPanel({
 
         {/* Content */}
         {googleTab === "KEYWORDS" && (
-          <div className="overflow-x-auto max-h-[420px] overflow-y-auto">
-            <table className="w-full text-left text-[12px] border-collapse">
-              <thead className="sticky top-0 bg-[#FAF9F6] z-10 border-b border-stone text-ink-soft text-[11px] uppercase">
-                <tr>
-                  <th className="py-2.5 px-4">Keyword</th>
-                  <th className="py-2.5 px-3">Match</th>
-                  <th className="py-2.5 px-3">Brand</th>
-                  <th className="py-2.5 px-3">Campaign</th>
-                  <th className="py-2.5 px-3 text-right">Spend</th>
-                  <th className="py-2.5 px-3 text-right">Impr.</th>
-                  <th className="py-2.5 px-3 text-right">Clicks</th>
-                  <th className="py-2.5 px-3 text-right">CTR</th>
-                  <th className="py-2.5 px-3 text-right">CPC</th>
-                  <th className="py-2.5 px-3 text-right">Conv.</th>
-                  <th className="py-2.5 px-4">Action</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-stone">
-                {filteredKeywords.length === 0 ? (
+          <div className="space-y-0">
+            {filteredKeywords.length > 0 && (() => {
+              const stratCounts = new Map<string, number>();
+              const isVals: number[] = [];
+              const bidVals: number[] = [];
+              for (const k of filteredKeywords) {
+                if (k.biddingStrategy) stratCounts.set(k.biddingStrategy, (stratCounts.get(k.biddingStrategy) || 0) + 1);
+                if (k.impressionShare != null) isVals.push(k.impressionShare);
+                if (k.bidAmount != null && k.bidAmount > 0.05) bidVals.push(k.bidAmount);
+              }
+              const avgIS = isVals.length > 0 ? Math.round((isVals.reduce((a, b) => a + b, 0) / isVals.length) * 10) / 10 : null;
+              const avgBid = bidVals.length > 0 ? Math.round((bidVals.reduce((a, b) => a + b, 0) / bidVals.length) * 100) / 100 : null;
+              const stratSummary = Array.from(stratCounts.entries())
+                .sort((a, b) => b[1] - a[1])
+                .slice(0, 3)
+                .map(([s, c]) => `${s.replace(/_/g, " ")} (${c})`)
+                .join(" · ");
+
+              return (
+                <div className="px-4 py-2.5 bg-[#FAF9F6] border-b border-stone flex flex-wrap items-center justify-between gap-2 text-[11.5px]">
+                  <div className="flex items-center gap-2 text-ink-soft">
+                    <Sliders className="w-3.5 h-3.5 text-[#EA4335]" />
+                    <span><strong className="text-ink">Bidding Mix:</strong> {stratSummary || "Smart Bidding / Max Conversions"}</span>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-3 font-mono text-[11px]">
+                    {avgBid != null && <span>Avg Keyword Bid Cap: <strong className="text-ink">₹{avgBid}</strong></span>}
+                    {avgIS != null && <span>Avg Keyword Search IS: <strong className="text-ink">{avgIS}%</strong></span>}
+                  </div>
+                </div>
+              );
+            })()}
+            <div className="overflow-x-auto max-h-[420px] overflow-y-auto">
+              <table className="w-full text-left text-[12px] border-collapse">
+                <thead className="sticky top-0 bg-[#FAF9F6] z-10 border-b border-stone text-ink-soft text-[11px] uppercase">
                   <tr>
-                    <td colSpan={11} className="py-8 text-center text-ink-soft">
-                      No keyword records synced yet. Trigger Google Ads sync to populate live keyword bids.
-                    </td>
+                    <th className="py-2.5 px-4">Keyword</th>
+                    <th className="py-2.5 px-3">Match</th>
+                    <th className="py-2.5 px-3">Brand</th>
+                    <th className="py-2.5 px-3">Bid / Strategy</th>
+                    <th className="py-2.5 px-3 text-right">Spend</th>
+                    <th className="py-2.5 px-3 text-right">Clicks</th>
+                    <th className="py-2.5 px-3 text-right">CTR</th>
+                    <th className="py-2.5 px-3 text-right">CPC</th>
+                    <th className="py-2.5 px-3 text-right">Top % / IS</th>
+                    <th className="py-2.5 px-3 text-right">Conv.</th>
+                    <th className="py-2.5 px-4">Action</th>
                   </tr>
-                ) : (
-                  filteredKeywords.slice(0, 100).map((k) => (
-                    <tr key={k.id} className="hover:bg-[#FAF9F6]/70">
-                      <td className="py-2.5 px-4 font-semibold text-ink">{k.keywordText}</td>
-                      <td className="py-2.5 px-3">
-                        <span className="text-[10px] font-mono font-bold px-1.5 py-0.5 rounded bg-stone/30 text-ink">
-                          {k.matchType}
-                        </span>
-                      </td>
-                      <td className="py-2.5 px-3 text-ink-soft">{k.brand}</td>
-                      <td className="py-2.5 px-3 text-ink-soft max-w-[200px] truncate" title={k.campaignName}>
-                        {k.campaignName}
-                      </td>
-                      <td className="py-2.5 px-3 text-right font-serif font-semibold">₹{k.spend.toLocaleString()}</td>
-                      <td className="py-2.5 px-3 text-right font-mono text-ink-soft">{k.impressions.toLocaleString()}</td>
-                      <td className="py-2.5 px-3 text-right font-mono text-ink-soft">{k.clicks.toLocaleString()}</td>
-                      <td className="py-2.5 px-3 text-right font-mono">{k.ctr}%</td>
-                      <td className="py-2.5 px-3 text-right font-mono">₹{k.cpc}</td>
-                      <td className="py-2.5 px-3 text-right font-mono font-semibold text-green">{k.conversions}</td>
-                      <td className="py-2.5 px-4">
-                        {k.conversions >= 5 ? (
-                          <span className="text-[10px] font-semibold px-2 py-0.5 rounded bg-green-tint text-green border border-green/20">
-                            Scale Winner
-                          </span>
-                        ) : k.isWasted ? (
-                          <span className="text-[10px] font-semibold px-2 py-0.5 rounded bg-rust-tint text-rust border border-rust/20">
-                            Pause / Tighten
-                          </span>
-                        ) : (
-                          <span className="text-[10px] text-stone-dark font-mono">{k.status}</span>
-                        )}
+                </thead>
+                <tbody className="divide-y divide-stone">
+                  {filteredKeywords.length === 0 ? (
+                    <tr>
+                      <td colSpan={11} className="py-8 text-center text-ink-soft">
+                        No keyword records synced yet. Trigger Google Ads sync to populate live keyword bids.
                       </td>
                     </tr>
-                  ))
-                )}
-              </tbody>
-            </table>
+                  ) : (
+                    filteredKeywords.slice(0, 100).map((k) => (
+                      <tr key={k.id} className="hover:bg-[#FAF9F6]/70">
+                        <td className="py-2.5 px-4">
+                          <div className="font-semibold text-ink">{k.keywordText}</div>
+                          <div className="text-[10.5px] text-ink-soft max-w-[200px] truncate" title={k.campaignName}>{k.campaignName}</div>
+                        </td>
+                        <td className="py-2.5 px-3">
+                          <span className="text-[10px] font-mono font-bold px-1.5 py-0.5 rounded bg-stone/30 text-ink">
+                            {k.matchType}
+                          </span>
+                        </td>
+                        <td className="py-2.5 px-3 text-ink-soft">{k.brand}</td>
+                        <td className="py-2.5 px-3 text-[11px]">
+                          <div className="font-mono font-semibold text-ink">
+                            {k.biddingStrategy === "MAXIMIZE_CONVERSIONS" || k.biddingStrategy === "MAXIMIZE_CONVERSION_VALUE"
+                              ? "Auto Bid"
+                              : k.bidAmount != null
+                              ? `₹${k.bidAmount}`
+                              : "—"}
+                          </div>
+                          <div className="text-[10px] text-ink-soft truncate max-w-[130px]" title={k.biddingStrategy || ""}>
+                            {k.biddingStrategy ? k.biddingStrategy.replace(/_/g, " ") : "Standard"}
+                          </div>
+                        </td>
+                        <td className="py-2.5 px-3 text-right font-serif font-semibold">₹{k.spend.toLocaleString()}</td>
+                        <td className="py-2.5 px-3 text-right font-mono text-ink-soft">{k.clicks.toLocaleString()}</td>
+                        <td className="py-2.5 px-3 text-right font-mono">{k.ctr}%</td>
+                        <td className="py-2.5 px-3 text-right font-mono">₹{k.cpc}</td>
+                        <td className="py-2.5 px-3 text-right font-mono text-[11px]">
+                          {k.topImpressionPct != null ? (
+                            <div>
+                              <span className="text-ink font-semibold">{k.topImpressionPct}%</span> Top
+                              {k.impressionShare != null && (
+                                <div className="text-[10px] text-ink-soft">IS: {k.impressionShare}%</div>
+                              )}
+                            </div>
+                          ) : k.impressionShare != null ? (
+                            <span>IS: {k.impressionShare}%</span>
+                          ) : (
+                            "—"
+                          )}
+                        </td>
+                        <td className="py-2.5 px-3 text-right font-mono font-semibold text-green">{k.conversions}</td>
+                        <td className="py-2.5 px-4">
+                          {k.conversions >= 5 ? (
+                            <span className="text-[10px] font-semibold px-2 py-0.5 rounded bg-green-tint text-green border border-green/20">
+                              Scale Winner
+                            </span>
+                          ) : k.isWasted ? (
+                            <span className="text-[10px] font-semibold px-2 py-0.5 rounded bg-rust-tint text-rust border border-rust/20">
+                              Pause / Tighten
+                            </span>
+                          ) : (
+                            <span className="text-[10px] text-stone-dark font-mono">{k.status}</span>
+                          )}
+                        </td>
+                      </tr>
+                    ))
+                  )}
+                </tbody>
+              </table>
+            </div>
           </div>
         )}
 
@@ -309,6 +376,161 @@ export function KeywordGeoResearchPanel({
             </div>
           </div>
         )}
+
+        {googleTab === "TIMING" && (() => {
+          const hours = data.google.timingByHour || [];
+          const days = data.google.timingByDay || [];
+          const schedules = data.google.adSchedules || [];
+          const bestHour = [...hours].sort((a, b) => b.conversions - a.conversions || b.ctr - a.ctr)[0];
+          const bestDay = [...days].sort((a, b) => b.conversions - a.conversions || b.ctr - a.ctr)[0];
+          const nightBleed = hours.filter((h) => h.hourOfDay >= 0 && h.hourOfDay <= 5);
+          const nightSpend = Math.round(nightBleed.reduce((s, h) => s + h.spend, 0));
+          const nightConv = Math.round(nightBleed.reduce((s, h) => s + h.conversions, 0) * 10) / 10;
+          const formatHr = (h: number) => `${String(h).padStart(2, "0")}:00–${String((h + 1) % 24).padStart(2, "0")}:00`;
+
+          return (
+            <div className="p-4 space-y-4">
+              {hours.length === 0 && days.length === 0 ? (
+                <div className="py-8 text-center text-ink-soft text-[12.5px]">
+                  No Google Ads timing telemetry synced yet. Run Google Ads sync to populate hourly and day-of-week performance.
+                </div>
+              ) : (
+                <>
+                  {/* Timing Insight Summary Cards */}
+                  <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+                    <div className="bg-[#FAF9F6] border border-stone rounded p-3.5">
+                      <div className="text-[11px] font-bold uppercase text-ink-soft flex items-center gap-1.5">
+                        <Clock className="w-3.5 h-3.5 text-green" /> Peak Converting Hour (30d)
+                      </div>
+                      <div className="font-serif text-[20px] font-bold text-ink mt-1">
+                        {bestHour ? formatHr(bestHour.hourOfDay) : "—"}
+                      </div>
+                      <div className="text-[11.5px] text-ink-soft mt-0.5">
+                        {bestHour ? `${bestHour.conversions} conv · ${bestHour.ctr}% CTR · ₹${bestHour.cpc} CPC` : "No hourly conversions"}
+                      </div>
+                    </div>
+
+                    <div className="bg-[#FAF9F6] border border-stone rounded p-3.5">
+                      <div className="text-[11px] font-bold uppercase text-ink-soft">Best Converting Day</div>
+                      <div className="font-serif text-[20px] font-bold text-green mt-1">
+                        {bestDay?.dayName || "—"}
+                      </div>
+                      <div className="text-[11.5px] text-ink-soft mt-0.5">
+                        {bestDay ? `${bestDay.conversions} conv · ₹${Math.round(bestDay.spend).toLocaleString()} spend · ${bestDay.ctr}% CTR` : "No daily data"}
+                      </div>
+                    </div>
+
+                    <div className="bg-[#FAF9F6] border border-stone rounded p-3.5">
+                      <div className="text-[11px] font-bold uppercase text-ink-soft">Late Night Window (00:00–06:00)</div>
+                      <div className="font-serif text-[20px] font-bold text-amber mt-1">
+                        ₹{nightSpend.toLocaleString()}
+                      </div>
+                      <div className="text-[11.5px] text-ink-soft mt-0.5">
+                        {nightConv} conversions ({nightConv <= 1 && nightSpend > 200 ? "Reduce night bids -30%" : "Normal activity"})
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* Two Columns: 24-Hour Table & Day-of-Week Table */}
+                  <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
+                    <div className="lg:col-span-7 border border-stone rounded overflow-hidden">
+                      <div className="px-3.5 py-2 bg-[#FAF9F6] border-b border-stone text-[12px] font-semibold text-ink">
+                        Hour-of-Day Breakdown (Last 30 Days)
+                      </div>
+                      <div className="overflow-x-auto max-h-[340px] overflow-y-auto">
+                        <table className="w-full text-left text-[11.5px] border-collapse">
+                          <thead className="sticky top-0 bg-[#FAF9F6] border-b border-stone text-ink-soft text-[10.5px] uppercase">
+                            <tr>
+                              <th className="py-2 px-3">Hour Window</th>
+                              <th className="py-2 px-2 text-right">Spend</th>
+                              <th className="py-2 px-2 text-right">Clicks</th>
+                              <th className="py-2 px-2 text-right">CTR</th>
+                              <th className="py-2 px-2 text-right">CPC</th>
+                              <th className="py-2 px-2 text-right">Conv.</th>
+                              <th className="py-2 px-3">Bid Guidance</th>
+                            </tr>
+                          </thead>
+                          <tbody className="divide-y divide-stone">
+                            {hours.map((h) => (
+                              <tr key={h.id} className={h.conversions >= 2 ? "bg-green-tint/20" : "hover:bg-[#FAF9F6]/60"}>
+                                <td className="py-2 px-3 font-mono font-semibold text-ink">{formatHr(h.hourOfDay)}</td>
+                                <td className="py-2 px-2 text-right font-serif">₹{Math.round(h.spend).toLocaleString()}</td>
+                                <td className="py-2 px-2 text-right font-mono text-ink-soft">{h.clicks}</td>
+                                <td className="py-2 px-2 text-right font-mono">{h.ctr}%</td>
+                                <td className="py-2 px-2 text-right font-mono">₹{h.cpc}</td>
+                                <td className="py-2 px-2 text-right font-mono font-bold text-green">{h.conversions}</td>
+                                <td className="py-2 px-3">
+                                  {h.conversions >= 2 ? (
+                                    <span className="text-[10px] font-semibold px-1.5 py-0.5 rounded bg-green-tint text-green border border-green/20">+15–25% Bid Boost</span>
+                                  ) : h.spend >= 150 && h.conversions === 0 ? (
+                                    <span className="text-[10px] font-semibold px-1.5 py-0.5 rounded bg-rust-tint text-rust border border-rust/20">Trim Bid -25%</span>
+                                  ) : (
+                                    <span className="text-[10px] text-ink-soft">Baseline</span>
+                                  )}
+                                </td>
+                              </tr>
+                            ))}
+                          </tbody>
+                        </table>
+                      </div>
+                    </div>
+
+                    <div className="lg:col-span-5 space-y-4">
+                      <div className="border border-stone rounded overflow-hidden">
+                        <div className="px-3.5 py-2 bg-[#FAF9F6] border-b border-stone text-[12px] font-semibold text-ink">
+                          Day-of-Week Performance (30 Days)
+                        </div>
+                        <table className="w-full text-left text-[11.5px] border-collapse">
+                          <thead className="bg-[#FAF9F6] border-b border-stone text-ink-soft text-[10.5px] uppercase">
+                            <tr>
+                              <th className="py-2 px-3">Day</th>
+                              <th className="py-2 px-2 text-right">Spend</th>
+                              <th className="py-2 px-2 text-right">Clicks</th>
+                              <th className="py-2 px-2 text-right">CTR</th>
+                              <th className="py-2 px-3 text-right">Conv.</th>
+                            </tr>
+                          </thead>
+                          <tbody className="divide-y divide-stone">
+                            {days.map((d) => (
+                              <tr key={d.id} className="hover:bg-[#FAF9F6]/60">
+                                <td className="py-2 px-3 font-semibold text-ink">{d.dayName}</td>
+                                <td className="py-2 px-2 text-right font-serif">₹{Math.round(d.spend).toLocaleString()}</td>
+                                <td className="py-2 px-2 text-right font-mono text-ink-soft">{d.clicks}</td>
+                                <td className="py-2 px-2 text-right font-mono">{d.ctr}%</td>
+                                <td className="py-2 px-3 text-right font-mono font-bold text-green">{d.conversions}</td>
+                              </tr>
+                            ))}
+                          </tbody>
+                        </table>
+                      </div>
+
+                      {schedules.length > 0 && (
+                        <div className="border border-stone rounded overflow-hidden">
+                          <div className="px-3.5 py-2 bg-[#FAF9F6] border-b border-stone text-[12px] font-semibold text-ink">
+                            Active Google Ad Schedules ({schedules.length})
+                          </div>
+                          <div className="max-h-[160px] overflow-y-auto divide-y divide-stone text-[11px]">
+                            {schedules.slice(0, 20).map((s) => (
+                              <div key={s.id} className="px-3 py-1.5 flex items-center justify-between gap-2">
+                                <span className="truncate font-medium text-ink" title={s.campaignName}>{s.campaignName}</span>
+                                <span className="font-mono text-ink-soft shrink-0">
+                                  {s.dayName?.slice(0, 3)} {String(s.startHour).padStart(2, "0")}:00–{String(s.endHour ?? s.startHour).padStart(2, "0")}:00
+                                  {s.bidModifier != null && s.bidModifier !== 1 && (
+                                    <strong className="ml-1 text-green">({s.bidModifier > 1 ? `+${Math.round((s.bidModifier - 1) * 100)}%` : `${Math.round((s.bidModifier - 1) * 100)}%`})</strong>
+                                  )}
+                                </span>
+                              </div>
+                            ))}
+                          </div>
+                        </div>
+                      )}
+                    </div>
+                  </div>
+                </>
+              )}
+            </div>
+          );
+        })()}
 
         {googleTab === "GEO" && (
           <div className="p-4 space-y-4">
@@ -546,7 +768,7 @@ export function KeywordGeoResearchPanel({
             amazonTab === "STRATEGY" ? "bg-ink text-white" : "bg-card text-ink-soft border border-stone hover:text-ink"
           }`}
         >
-          📊 Targeting Mix (Manual vs Auto vs Video)
+          📊 Targeting &amp; Campaign Bidding
         </button>
         <button
           onClick={() => setAmazonTab("KEYWORDS")}
@@ -554,7 +776,15 @@ export function KeywordGeoResearchPanel({
             amazonTab === "KEYWORDS" ? "bg-[#FF9900] text-white" : "bg-card text-ink-soft border border-stone hover:text-ink"
           }`}
         >
-          🔑 Search Term / Keyword Rows ({filteredAmzKws.length})
+          🔑 Keyword &amp; Search Term Bids ({filteredAmzKws.length})
+        </button>
+        <button
+          onClick={() => setAmazonTab("TIMING")}
+          className={`px-3 py-1.5 rounded text-[11.5px] font-semibold transition-all ${
+            amazonTab === "TIMING" ? "bg-indigo-700 text-white" : "bg-card text-ink-soft border border-stone hover:text-ink"
+          }`}
+        >
+          ⏰ Timing &amp; Dayparting ({data.amazon.timingByDay.length}d{data.amazon.timingByHour.length > 0 ? ` / ${data.amazon.timingByHour.length}h` : ""})
         </button>
         <button
           onClick={() => setAmazonTab("RESEARCH")}
@@ -567,33 +797,96 @@ export function KeywordGeoResearchPanel({
       </div>
 
       {amazonTab === "STRATEGY" && (
-        <div className="overflow-x-auto">
-          <table className="w-full text-left text-[12px] border-collapse">
-            <thead className="bg-[#FAF9F6] border-b border-stone text-ink-soft text-[11px] uppercase">
-              <tr>
-                <th className="py-2.5 px-4">Amazon Targeting Strategy</th>
-                <th className="py-2.5 px-3 text-right">Campaigns</th>
-                <th className="py-2.5 px-3 text-right">Total Spend</th>
-                <th className="py-2.5 px-3 text-right">Impressions</th>
-                <th className="py-2.5 px-3 text-right">Ad Sales (GMV)</th>
-                <th className="py-2.5 px-3 text-right">ACOS</th>
-                <th className="py-2.5 px-4 text-right">ROAS</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-stone">
-              {data.amazon.strategyBreakdown.map((st) => (
-                <tr key={st.strategy} className="hover:bg-[#FAF9F6]/70">
-                  <td className="py-3 px-4 font-semibold text-ink">{st.strategy}</td>
-                  <td className="py-3 px-3 text-right font-mono text-ink-soft">{st.campaignsCount}</td>
-                  <td className="py-3 px-3 text-right font-serif font-semibold">₹{st.spend.toLocaleString()}</td>
-                  <td className="py-3 px-3 text-right font-mono text-ink-soft">{st.impressions.toLocaleString()}</td>
-                  <td className="py-3 px-3 text-right font-serif font-semibold text-green">₹{st.sales.toLocaleString()}</td>
-                  <td className="py-3 px-3 text-right font-mono">{st.acos != null ? `${st.acos}%` : "—"}</td>
-                  <td className="py-3 px-4 text-right font-serif font-bold text-ink">{st.roas != null ? `${st.roas}x` : "—"}</td>
+        <div className="space-y-4">
+          <div className="overflow-x-auto">
+            <table className="w-full text-left text-[12px] border-collapse">
+              <thead className="bg-[#FAF9F6] border-b border-stone text-ink-soft text-[11px] uppercase">
+                <tr>
+                  <th className="py-2.5 px-4">Amazon Targeting Strategy</th>
+                  <th className="py-2.5 px-3 text-right">Campaigns</th>
+                  <th className="py-2.5 px-3 text-right">Total Spend</th>
+                  <th className="py-2.5 px-3 text-right">Impressions</th>
+                  <th className="py-2.5 px-3 text-right">Ad Sales (GMV)</th>
+                  <th className="py-2.5 px-3 text-right">ACOS</th>
+                  <th className="py-2.5 px-4 text-right">ROAS</th>
                 </tr>
-              ))}
-            </tbody>
-          </table>
+              </thead>
+              <tbody className="divide-y divide-stone">
+                {data.amazon.strategyBreakdown.map((st) => (
+                  <tr key={st.strategy} className="hover:bg-[#FAF9F6]/70">
+                    <td className="py-3 px-4 font-semibold text-ink">{st.strategy}</td>
+                    <td className="py-3 px-3 text-right font-mono text-ink-soft">{st.campaignsCount}</td>
+                    <td className="py-3 px-3 text-right font-serif font-semibold">₹{st.spend.toLocaleString()}</td>
+                    <td className="py-3 px-3 text-right font-mono text-ink-soft">{st.impressions.toLocaleString()}</td>
+                    <td className="py-3 px-3 text-right font-serif font-semibold text-green">₹{st.sales.toLocaleString()}</td>
+                    <td className="py-3 px-3 text-right font-mono">{st.acos != null ? `${st.acos}%` : "—"}</td>
+                    <td className="py-3 px-4 text-right font-serif font-bold text-ink">{st.roas != null ? `${st.roas}x` : "—"}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+
+          {data.amazon.campaignBiddingRows.length > 0 && (
+            <div className="border-t border-stone">
+              <div className="px-4 py-2.5 bg-[#FAF9F6] border-b border-stone flex flex-wrap items-center justify-between gap-2">
+                <div className="text-[12.5px] font-semibold text-ink flex items-center gap-1.5">
+                  <Sliders className="w-3.5 h-3.5 text-[#FF9900]" />
+                  <span>Amazon Campaign Bidding &amp; Break-Even CPC Matrix (25% Target ACOS)</span>
+                </div>
+                <span className="text-[11px] text-ink-soft">
+                  Comparing actual efficiency vs recommended bid adjustment per campaign
+                </span>
+              </div>
+              <div className="overflow-x-auto max-h-[340px] overflow-y-auto">
+                <table className="w-full text-left text-[12px] border-collapse">
+                  <thead className="sticky top-0 bg-[#FAF9F6] z-10 border-b border-stone text-ink-soft text-[11px] uppercase">
+                    <tr>
+                      <th className="py-2 px-4">Campaign</th>
+                      <th className="py-2 px-3">Brand</th>
+                      <th className="py-2 px-3">Bid Mode</th>
+                      <th className="py-2 px-3 text-right">Spend</th>
+                      <th className="py-2 px-3 text-right">Sales</th>
+                      <th className="py-2 px-3 text-right">ACOS</th>
+                      <th className="py-2 px-3 text-right">ROAS</th>
+                      <th className="py-2 px-3 text-right">Max CPC @ 25% ACOS</th>
+                      <th className="py-2 px-4">Bid Guidance</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-stone">
+                    {data.amazon.campaignBiddingRows
+                      .filter((c) => brandFilter === "ALL" || c.brand.toLowerCase() === brandFilter.toLowerCase())
+                      .slice(0, 50)
+                      .map((c) => (
+                        <tr key={c.campaignId} className="hover:bg-[#FAF9F6]/70">
+                          <td className="py-2 px-4 font-semibold text-ink max-w-[220px] truncate" title={c.campaignName}>{c.campaignName}</td>
+                          <td className="py-2 px-3 text-ink-soft">{c.brand}</td>
+                          <td className="py-2 px-3 text-[11px] font-mono text-ink-soft">{c.strategy}</td>
+                          <td className="py-2 px-3 text-right font-serif font-semibold">₹{c.spend.toLocaleString()}</td>
+                          <td className="py-2 px-3 text-right font-serif font-semibold text-green">₹{c.sales.toLocaleString()}</td>
+                          <td className="py-2 px-3 text-right font-mono">{c.acos != null ? `${c.acos}%` : "—"}</td>
+                          <td className="py-2 px-3 text-right font-serif font-bold">{c.roas != null ? `${c.roas}x` : "—"}</td>
+                          <td className="py-2 px-3 text-right font-mono">{c.breakEvenCpc != null ? `₹${c.breakEvenCpc}` : "—"}</td>
+                          <td className="py-2 px-4">
+                            <span
+                              className={`text-[10.5px] font-semibold px-2 py-0.5 rounded border ${
+                                c.bidAction.includes("Increase")
+                                  ? "bg-green-tint text-green border-green/20"
+                                  : c.bidAction.includes("Pause") || c.bidAction.includes("Trim")
+                                  ? "bg-rust-tint text-rust border-rust/20"
+                                  : "bg-slate-tint text-slate border-slate/20"
+                              }`}
+                            >
+                              {c.bidAction}
+                            </span>
+                          </td>
+                        </tr>
+                      ))}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          )}
         </div>
       )}
 
@@ -673,7 +966,7 @@ export function KeywordGeoResearchPanel({
                       <th className="py-2.5 px-4">Keyword / Search Term</th>
                       <th className="py-2.5 px-3">Type</th>
                       <th className="py-2.5 px-3">Match</th>
-                      <th className="py-2.5 px-3">Brand</th>
+                      <th className="py-2.5 px-3">Bid / Placement</th>
                       <th className="py-2.5 px-3">Campaign</th>
                       <th className="py-2.5 px-3 text-right">Spend</th>
                       <th className="py-2.5 px-3 text-right">Clicks</th>
@@ -707,7 +1000,14 @@ export function KeywordGeoResearchPanel({
                             </span>
                           </td>
                           <td className="py-2.5 px-3 font-mono text-[10.5px]">{k.matchType}</td>
-                          <td className="py-2.5 px-3 text-ink-soft">{k.brand}</td>
+                          <td className="py-2.5 px-3 text-[11px]">
+                            <div className="font-mono font-semibold text-ink">
+                              {k.bidAmount != null ? `₹${k.bidAmount}` : `CPC ₹${k.cpc}`}
+                            </div>
+                            <div className="text-[10px] text-ink-soft truncate max-w-[120px]" title={k.placement || k.biddingStrategy || k.brand}>
+                              {k.placement || k.biddingStrategy || k.brand}
+                            </div>
+                          </td>
                           <td className="py-2.5 px-3 text-ink-soft max-w-[180px] truncate" title={k.campaignName}>{k.campaignName}</td>
                           <td className="py-2.5 px-3 text-right font-serif font-semibold">₹{k.spend.toLocaleString()}</td>
                           <td className="py-2.5 px-3 text-right font-mono">{k.clicks}</td>
@@ -738,6 +1038,125 @@ export function KeywordGeoResearchPanel({
           )}
         </div>
       )}
+
+      {amazonTab === "TIMING" && (() => {
+        const amzDays = data.amazon.timingByDay || [];
+        const amzHours = data.amazon.timingByHour || [];
+        const bestAmzDay = [...amzDays].sort((a, b) => (b.roas ?? 0) - (a.roas ?? 0) || b.sales - a.sales)[0];
+
+        return (
+          <div className="p-4 space-y-4">
+            {amzDays.length > 0 && (
+              <div className="space-y-3">
+                {bestAmzDay && (
+                  <div className="bg-[#FAF9F6] border border-stone rounded p-3 text-[12px] flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex items-center gap-2">
+                      <Clock className="w-4 h-4 text-[#FF9900]" />
+                      <span>
+                        <strong className="text-ink">Peak Amazon ROAS Day:</strong>{" "}
+                        <strong className="text-green">{bestAmzDay.dayName}</strong> ({bestAmzDay.roas != null ? `${bestAmzDay.roas}x ROAS` : "—"}, {bestAmzDay.acos != null ? `${bestAmzDay.acos}% ACOS` : "—"}, ₹{Math.round(bestAmzDay.sales).toLocaleString()} sales on ₹{Math.round(bestAmzDay.spend).toLocaleString()} spend).
+                      </span>
+                    </div>
+                  </div>
+                )}
+
+                <div className="border border-stone rounded overflow-hidden">
+                  <div className="px-3.5 py-2 bg-[#FAF9F6] border-b border-stone text-[12px] font-semibold text-ink">
+                    Amazon Day-of-Week Performance (Synced Reports)
+                  </div>
+                  <table className="w-full text-left text-[12px] border-collapse">
+                    <thead className="bg-[#FAF9F6] border-b border-stone text-ink-soft text-[11px] uppercase">
+                      <tr>
+                        <th className="py-2 px-4">Day</th>
+                        <th className="py-2 px-3 text-right">Spend</th>
+                        <th className="py-2 px-3 text-right">Impressions</th>
+                        <th className="py-2 px-3 text-right">Clicks</th>
+                        <th className="py-2 px-3 text-right">Orders</th>
+                        <th className="py-2 px-3 text-right">Sales</th>
+                        <th className="py-2 px-3 text-right">ACOS</th>
+                        <th className="py-2 px-4 text-right">ROAS</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-stone">
+                      {amzDays.map((d) => (
+                        <tr key={d.id} className="hover:bg-[#FAF9F6]/70">
+                          <td className="py-2.5 px-4 font-semibold text-ink">{d.dayName}</td>
+                          <td className="py-2.5 px-3 text-right font-serif font-semibold">₹{Math.round(d.spend).toLocaleString()}</td>
+                          <td className="py-2.5 px-3 text-right font-mono text-ink-soft">{d.impressions.toLocaleString()}</td>
+                          <td className="py-2.5 px-3 text-right font-mono text-ink-soft">{d.clicks.toLocaleString()}</td>
+                          <td className="py-2.5 px-3 text-right font-mono">{d.conversions || "—"}</td>
+                          <td className="py-2.5 px-3 text-right font-serif font-semibold text-green">₹{Math.round(d.sales).toLocaleString()}</td>
+                          <td className="py-2.5 px-3 text-right font-mono">{d.acos != null ? `${d.acos}%` : "—"}</td>
+                          <td className="py-2.5 px-4 text-right font-serif font-bold text-ink">{d.roas != null ? `${d.roas}x` : "—"}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+            )}
+
+            {amzHours.length > 0 ? (
+              <div className="border border-stone rounded overflow-hidden">
+                <div className="px-3.5 py-2 bg-[#FAF9F6] border-b border-stone text-[12px] font-semibold text-ink">
+                  Amazon Hourly Performance (00:00–23:00)
+                </div>
+                <div className="overflow-x-auto max-h-[320px] overflow-y-auto">
+                  <table className="w-full text-left text-[12px] border-collapse">
+                    <thead className="sticky top-0 bg-[#FAF9F6] border-b border-stone text-ink-soft text-[11px] uppercase">
+                      <tr>
+                        <th className="py-2 px-4">Hour Window</th>
+                        <th className="py-2 px-3 text-right">Spend</th>
+                        <th className="py-2 px-3 text-right">Clicks</th>
+                        <th className="py-2 px-3 text-right">Orders</th>
+                        <th className="py-2 px-3 text-right">Sales</th>
+                        <th className="py-2 px-3 text-right">ACOS</th>
+                        <th className="py-2 px-4 text-right">ROAS</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-stone">
+                      {amzHours.map((h) => (
+                        <tr key={h.id} className="hover:bg-[#FAF9F6]/70">
+                          <td className="py-2 px-4 font-mono font-semibold text-ink">
+                            {`${String(h.hourOfDay).padStart(2, "0")}:00–${String((h.hourOfDay + 1) % 24).padStart(2, "0")}:00`}
+                          </td>
+                          <td className="py-2 px-3 text-right font-serif">₹{Math.round(h.spend).toLocaleString()}</td>
+                          <td className="py-2 px-3 text-right font-mono text-ink-soft">{h.clicks}</td>
+                          <td className="py-2 px-3 text-right font-mono">{h.conversions}</td>
+                          <td className="py-2 px-3 text-right font-serif font-semibold text-green">₹{Math.round(h.sales).toLocaleString()}</td>
+                          <td className="py-2 px-3 text-right font-mono">{h.acos != null ? `${h.acos}%` : "—"}</td>
+                          <td className="py-2 px-4 text-right font-serif font-bold">{h.roas != null ? `${h.roas}x` : "—"}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+            ) : (
+              <div className="bg-[#FEF5E6] border border-[#FF9900]/30 rounded p-4 text-[12px] text-ink space-y-2.5">
+                <div className="font-semibold flex items-center gap-2">
+                  <Clock className="w-4 h-4 text-[#FF9900]" />
+                  <span>Upload Amazon Hourly / Time-of-Day or Bulk Targeting CSV</span>
+                </div>
+                <p className="m-0 text-ink-soft">
+                  Amazon day-of-week trends above are computed live from synced campaign dates. To unlock hourly breakdowns and exact keyword-level max bids, upload any Amazon report containing <code>Hour</code> / <code>Start Time</code>, <code>Bid</code>, <code>Suggested Bid</code>, or <code>Placement</code> columns.
+                </p>
+                <label className="cursor-pointer inline-flex items-center gap-1.5 bg-[#FF9900] hover:bg-[#e58900] text-white text-[11.5px] font-semibold px-3 py-1.5 rounded transition-colors">
+                  {isUploadingAmzKw ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <UploadCloud className="w-3.5 h-3.5" />}
+                  <span>{isUploadingAmzKw ? "Uploading..." : "Upload Amazon Hourly / Bidding CSV"}</span>
+                  <input
+                    type="file"
+                    accept=".xlsx,.xls,.csv"
+                    onChange={handleAmzKwFileUpload}
+                    disabled={isUploadingAmzKw}
+                    className="hidden"
+                  />
+                </label>
+              </div>
+            )}
+          </div>
+        );
+      })()}
 
       {amazonTab === "RESEARCH" && (
         <div className="p-4 grid grid-cols-1 md:grid-cols-2 gap-4">

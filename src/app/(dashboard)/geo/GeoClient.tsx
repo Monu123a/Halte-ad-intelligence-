@@ -2,7 +2,7 @@
 
 import { useState, useEffect } from "react";
 import { useRouter } from "next/navigation";
-import { GeoReportData, AggregatedGeoRow } from "@/lib/geoIntelligence";
+import type { GeoReportData, AggregatedGeoRow } from "@/lib/geoIntelligence";
 import { DateRangeSelector } from "@/components/DateRangeSelector";
 import { IndiaGeoMap } from "@/components/IndiaGeoMap";
 import { formatCitiesForMetaBulkUpload, extractMetaBulkCities } from "@/lib/metaBulkLocations";

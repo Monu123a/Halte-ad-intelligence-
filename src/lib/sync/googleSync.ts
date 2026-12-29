@@ -363,7 +363,16 @@ export async function runGoogleSync(connectionId: string, daysBack: number = 30)
           sales: kw.sales,
           ctr,
           cpc,
-          qualityScore: kw.qualityScore
+          qualityScore: kw.qualityScore,
+          bidAmount: kw.bidAmount,
+          biddingStrategy: kw.biddingStrategy,
+          topImpressionPct: kw.topImpressionPct,
+          absTopImpressionPct: kw.absTopImpressionPct,
+          impressionShare: kw.impressionShare,
+          lostRankIS: kw.lostRankIS,
+          creativeQuality: kw.creativeQuality,
+          landingPageExp: kw.landingPageExp,
+          expectedCtr: kw.expectedCtr
         },
         create: {
           adConnectionId: conn.id,
@@ -384,13 +393,89 @@ export async function runGoogleSync(connectionId: string, daysBack: number = 30)
           ctr,
           cpc,
           qualityScore: kw.qualityScore,
+          bidAmount: kw.bidAmount,
+          biddingStrategy: kw.biddingStrategy,
+          topImpressionPct: kw.topImpressionPct,
+          absTopImpressionPct: kw.absTopImpressionPct,
+          impressionShare: kw.impressionShare,
+          lostRankIS: kw.lostRankIS,
+          creativeQuality: kw.creativeQuality,
+          landingPageExp: kw.landingPageExp,
+          expectedCtr: kw.expectedCtr,
           dateWindow: kw.dateWindow
         }
       });
     }, 20);
-    console.log(`[Google Sync] Synced ${kwRows.length} keyword & search term records.`);
+    console.log(`[Google Sync] Synced ${kwRows.length} keyword & search term records (with bidding & quality signals).`);
   } catch (kwErr: any) {
     console.warn(`[Google Sync] Keyword sync warning:`, kwErr.message);
+  }
+
+  // 7b. Sync Google Timing (Hourly / Day-of-Week) & Ad Schedule Bid Modifiers
+  try {
+    const timingRows = await connector.fetchTimingAndScheduleMetrics(accessToken, conn.platformAccountId, metadata);
+    await pMap(timingRows, async (tm) => {
+      const ctr = tm.impressions > 0 ? Math.round((tm.clicks / tm.impressions) * 10000) / 100 : 0;
+      const cpc = tm.clicks > 0 ? Math.round((tm.spend / tm.clicks) * 100) / 100 : 0;
+      const roas = tm.spend > 0 ? Math.round((tm.sales / tm.spend) * 100) / 100 : null;
+      const brand = tm.campaignId === "ALL"
+        ? "All Brands"
+        : (detectBrandName(tm.campaignName, brands, productToBrandMap) || "Halte / General");
+
+      await prisma.adTimingMetric.upsert({
+        where: {
+          adConnectionId_platform_granularity_campaignId_dayOfWeek_hourOfDay_dateWindow: {
+            adConnectionId: conn.id,
+            platform: "GOOGLE",
+            granularity: tm.granularity,
+            campaignId: tm.campaignId,
+            dayOfWeek: tm.dayOfWeek,
+            hourOfDay: tm.hourOfDay,
+            dateWindow: tm.dateWindow
+          }
+        },
+        update: {
+          campaignName: tm.campaignName,
+          brand,
+          dayName: tm.dayName,
+          endHour: tm.endHour,
+          bidModifier: tm.bidModifier,
+          spend: tm.spend,
+          impressions: tm.impressions,
+          clicks: tm.clicks,
+          conversions: tm.conversions,
+          sales: tm.sales,
+          ctr,
+          cpc,
+          roas
+        },
+        create: {
+          adConnectionId: conn.id,
+          platform: "GOOGLE",
+          granularity: tm.granularity,
+          campaignId: tm.campaignId,
+          campaignName: tm.campaignName,
+          brand,
+          dayOfWeek: tm.dayOfWeek,
+          dayName: tm.dayName,
+          hourOfDay: tm.hourOfDay,
+          endHour: tm.endHour,
+          bidModifier: tm.bidModifier,
+          spend: tm.spend,
+          impressions: tm.impressions,
+          clicks: tm.clicks,
+          conversions: tm.conversions,
+          sales: tm.sales,
+          ctr,
+          cpc,
+          roas,
+          dateWindow: tm.dateWindow
+        }
+      });
+    }, 20);
+    console.log(`[Google Sync] Synced ${timingRows.length} timing & ad schedule records.`);
+  } catch (tmErr: any) {
+    console.warn(`[Google Sync] Timing sync warning:`, tmErr.message);
   }
 
   // 8. Sync Google Geographical Performance & Location Targeting

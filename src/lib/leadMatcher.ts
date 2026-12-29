@@ -1,4 +1,4 @@
-import { resolvePhoneState } from "@/lib/geoIntelligence";
+import { resolvePhoneState } from "@/lib/phoneState";
 
 export interface DetectedLeadMetadata {
   platform: "Facebook Ad" | "Instagram Ad" | "Halte.in Web" | "WhatsApp Direct";

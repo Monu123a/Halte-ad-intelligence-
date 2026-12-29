@@ -60,6 +60,8 @@ async function runSafeAdsQuery(sql: string): Promise<any[]> {
   clean = clean.replace(/\bjoin\s+GeoMetric\b/gi, 'JOIN "GeoMetric"');
   clean = clean.replace(/\bfrom\s+KeywordMetric\b/gi, 'FROM "KeywordMetric"');
   clean = clean.replace(/\bjoin\s+KeywordMetric\b/gi, 'JOIN "KeywordMetric"');
+  clean = clean.replace(/\bfrom\s+AdTimingMetric\b/gi, 'FROM "AdTimingMetric"');
+  clean = clean.replace(/\bjoin\s+AdTimingMetric\b/gi, 'JOIN "AdTimingMetric"');
   clean = clean.replace(/\bfrom\s+AdConnection\b/gi, 'FROM "AdConnection"');
   clean = clean.replace(/\bjoin\s+AdConnection\b/gi, 'JOIN "AdConnection"');
   clean = clean.replace(/\bfrom\s+Brand\b/gi, 'FROM "Brand"');
@@ -260,11 +262,20 @@ You are fine-tuned specifically for Halte's exact product lines, business models
     WHERE conn.platform = 'GOOGLE' AND g.date = '2020-01-01'
     ORDER BY spend DESC;
 
-* In "KeywordMetric" table (Google & Amazon Keywords + Search Terms):
-  - Columns: id, "adConnectionId", platform ('GOOGLE' | 'AMAZON'), "campaignId", "campaignName", "adGroupName", "keywordText", "matchType", "targetingType" ('KEYWORD' | 'SEARCH_TERM'), status, brand, spend, impressions, clicks, conversions, sales, orders, ctr, cpc, acos, roas, "qualityScore", "dateWindow".
-  - Example for top keywords / wasted search terms:
-    SELECT "keywordText", "matchType", "targetingType", "campaignName", brand, ROUND(spend::numeric, 2) AS spend, impressions, clicks, ctr, cpc, conversions, sales, roas
+* In "KeywordMetric" table (Google & Amazon Keywords + Search Terms + Bidding):
+  - Columns: id, "adConnectionId", platform ('GOOGLE' | 'AMAZON'), "campaignId", "campaignName", "adGroupName", "keywordText", "matchType", "targetingType" ('KEYWORD' | 'SEARCH_TERM'), status, brand, spend, impressions, clicks, conversions, sales, orders, ctr, cpc, acos, roas, "qualityScore", "bidAmount", "biddingStrategy", "topImpressionPct", "absTopImpressionPct", "impressionShare", "lostRankIS", "creativeQuality", "landingPageExp", "expectedCtr", "suggestedBidLow", "suggestedBidHigh", placement, "dateWindow".
+  - Example for top keywords / keyword bidding / impression share:
+    SELECT "keywordText", "matchType", "targetingType", "campaignName", brand, "biddingStrategy", "bidAmount", "topImpressionPct", "impressionShare", "lostRankIS", ROUND(spend::numeric, 2) AS spend, clicks, ctr, cpc, conversions, sales, roas
     FROM "KeywordMetric" WHERE platform = 'GOOGLE' ORDER BY spend DESC;
+
+* In "AdTimingMetric" table (Google & Amazon Hourly, Day-of-Week, & Ad Schedule Bid Modifiers):
+  - Columns: id, "adConnectionId", platform ('GOOGLE' | 'AMAZON'), granularity ('HOUR_OF_DAY' | 'DAY_OF_WEEK' | 'DAY_HOUR' | 'AD_SCHEDULE'), "campaignId", "campaignName", brand, "dayOfWeek" (0=Sun..6=Sat, -1 if unused), "dayName" ('Monday'..'Sunday'), "hourOfDay" (0..23, -1 if unused), "endHour", "bidModifier", spend, impressions, clicks, conversions, sales, ctr, cpc, roas, acos, "dateWindow".
+  - Example for best hours in Google Ads:
+    SELECT "hourOfDay", ROUND(spend::numeric, 2) AS spend, impressions, clicks, ctr, cpc, conversions, sales
+    FROM "AdTimingMetric" WHERE platform = 'GOOGLE' AND granularity = 'HOUR_OF_DAY' ORDER BY conversions DESC, clicks DESC;
+  - Example for best days in Amazon or Google Ads:
+    SELECT "dayName", ROUND(spend::numeric, 2) AS spend, impressions, clicks, conversions, sales, acos, roas
+    FROM "AdTimingMetric" WHERE platform = 'AMAZON' AND granularity = 'DAY_OF_WEEK' ORDER BY roas DESC NULLS LAST;
   - DO NOT fall back to general account lifetime summary when a user asks about a specific campaign ID! Extract and present the exact campaign performance.
 
 === POSTGRESQL & JSONB SCHEMA CRITICAL QUERIES ===
@@ -360,6 +371,7 @@ ${(storeData?.recentCustomers || []).slice(0, 3).map((c: any) => `  - ${c.name} 
   - Search Impression Share Lost to Ad Rank: ${google30.avgLostRank || 66}%
   - Heavily Constrained Campaign: ${google30.campaigns?.[0]?.name || "Gardena_P.Max_All_IN"} (lost ${google30.campaigns?.[0]?.avgLostBudget || 0}% impression share to budget limits)
   - Live Keywords Tracked: ${kwIntel?.google.targetedKeywords.length || 0} keywords & ${kwIntel?.google.searchTerms.length || 0} search terms (${kwIntel?.google.wastedSearchTerms.length || 0} flagged for negative exclusion)
+  - Top Google Converting Hours (30d): ${(kwIntel?.google.timingByHour || []).slice().sort((a, b) => b.conversions - a.conversions || b.ctr - a.ctr).slice(0, 4).map((h) => `${String(h.hourOfDay).padStart(2, "0")}:00 (${h.conversions} conv, ${h.ctr}% CTR, ₹${Math.round(h.spend)} spend)`).join(" | ") || "Run timing sync"}
   - Top Google Geo States (Historical): ${(kwIntel?.google.geoBreakdown || []).slice(0, 5).map((g) => `${g.state} (₹${Math.round(g.spend).toLocaleString("en-IN")}, ${g.ctr}% CTR, ${g.conversions} conv)`).join(" | ") || "Karnataka, Uttar Pradesh, Maharashtra"}
 
 * Amazon Ads (India Sponsored Products):
@@ -367,6 +379,7 @@ ${(storeData?.recentCustomers || []).slice(0, 3).map((c: any) => `  - ${c.name} 
   - 90-Day: ₹${(amazon90.spend || 0).toLocaleString("en-IN")} spend · ₹${(amazon90.sales || 0).toLocaleString("en-IN")} sales
   - Top Converting Campaign: ${amazon30.campaigns?.[0]?.name || "KTK Gardena Manual SP"}
   - Targeting Mix: ${(kwIntel?.amazon.strategyBreakdown || []).map((s) => `${s.strategy}: ₹${s.spend.toLocaleString("en-IN")} spend -> ₹${s.sales.toLocaleString("en-IN")} sales (${s.roas ?? 0}x ROAS)`).join(" | ")}
+  - Amazon Day-of-Week Timing: ${(kwIntel?.amazon.timingByDay || []).map((d) => `${d.dayName}: ₹${Math.round(d.spend).toLocaleString("en-IN")} spend -> ₹${Math.round(d.sales).toLocaleString("en-IN")} sales (${d.roas ?? 0}x ROAS)`).join(" | ")}
   - Attribution Note: Amazon Sponsored Ads reports attributed gross revenue (₹${(amazon30.sales || 0).toLocaleString("en-IN")}). The actual customer order count (${storeData?.totalOrders?.toLocaleString() || "29,484"} orders) is tracked and fulfilled in the Halte Core Store Database.
 
 === HOW TO ANSWER & ACCESS DEEP DATA ===
@@ -400,7 +413,7 @@ ${(storeData?.recentCustomers || []).slice(0, 3).map((c: any) => `  - ${c.name} 
           },
           {
             name: "query_ads_and_telemetry_database",
-            description: "Executes a safe read-only SELECT query on the Halte Ad Intelligence & Telemetry Database. Tables available: 'GeoMetric' (id, \"adConnectionId\", region, country, date, spend, impressions, clicks, leads, \"firstReplies\", conversations, \"rawResponse\") -> Join \"AdConnection\" conn ON \"GeoMetric\".\"adConnectionId\" = conn.id (NEVER use \"adSetId\" on GeoMetric!); for Google brand/city details inspect \"rawResponse\"::jsonb->'campaigns' and 'topCities'; 'KeywordMetric' (id, \"adConnectionId\", platform, \"campaignId\", \"campaignName\", \"adGroupName\", \"keywordText\", \"matchType\", \"targetingType\", status, brand, spend, impressions, clicks, conversions, sales, orders, ctr, cpc, acos, roas, \"qualityScore\", \"dateWindow\"); 'AdConnection' (id, platform, \"platformAccountId\", label, status, \"lastSyncedAt\"); 'Campaign' (id, \"adConnectionId\", name, objective, format, region, products); 'AdSet' (id, \"campaignId\", \"platformAdSetId\", name); 'DailyMetric' (id, \"adSetId\", date, spend, impressions, clicks, \"rawResponse\"); 'AbandonedCart' (id, \"customerName\", \"customerEmail\", \"customerPhone\", \"phoneRaw\", city, state, \"zipCode\", \"cartValue\", \"itemCount\", items, status, \"cartUpdatedAt\"); 'Lead' (id, \"adSetId\", \"contactRef\", \"phoneRaw\", instance, platform, \"accountName\", \"messageText\", \"messagesCount\", tag, \"createdAt\"); 'WebsiteAnalytics' (id, \"pagePath\", \"pageTitle\", brand, referrer, \"deviceType\", \"timeSpentSec\", \"maxScrollPct\", \"clicksCount\", \"isExit\", \"createdAt\").",
+            description: "Executes a safe read-only SELECT query on the Halte Ad Intelligence & Telemetry Database. Tables available: 'GeoMetric' (id, \"adConnectionId\", region, country, date, spend, impressions, clicks, leads, \"firstReplies\", conversations, \"rawResponse\") -> Join \"AdConnection\" conn ON \"GeoMetric\".\"adConnectionId\" = conn.id (NEVER use \"adSetId\" on GeoMetric!); for Google brand/city details inspect \"rawResponse\"::jsonb->'campaigns' and 'topCities'; 'KeywordMetric' (id, \"adConnectionId\", platform, \"campaignId\", \"campaignName\", \"adGroupName\", \"keywordText\", \"matchType\", \"targetingType\", status, brand, spend, impressions, clicks, conversions, sales, orders, ctr, cpc, acos, roas, \"qualityScore\", \"bidAmount\", \"biddingStrategy\", \"topImpressionPct\", \"absTopImpressionPct\", \"impressionShare\", \"lostRankIS\", \"creativeQuality\", \"landingPageExp\", \"expectedCtr\", \"suggestedBidLow\", \"suggestedBidHigh\", placement, \"dateWindow\"); 'AdTimingMetric' (id, \"adConnectionId\", platform, granularity, \"campaignId\", \"campaignName\", brand, \"dayOfWeek\", \"dayName\", \"hourOfDay\", \"endHour\", \"bidModifier\", spend, impressions, clicks, conversions, sales, ctr, cpc, roas, acos, \"dateWindow\"); 'AdConnection' (id, platform, \"platformAccountId\", label, status, \"lastSyncedAt\"); 'Campaign' (id, \"adConnectionId\", name, objective, format, region, products); 'AdSet' (id, \"campaignId\", \"platformAdSetId\", name); 'DailyMetric' (id, \"adSetId\", date, spend, impressions, clicks, \"rawResponse\"); 'AbandonedCart' (id, \"customerName\", \"customerEmail\", \"customerPhone\", \"phoneRaw\", city, state, \"zipCode\", \"cartValue\", \"itemCount\", items, status, \"cartUpdatedAt\"); 'Lead' (id, \"adSetId\", \"contactRef\", \"phoneRaw\", instance, platform, \"accountName\", \"messageText\", \"messagesCount\", tag, \"createdAt\"); 'WebsiteAnalytics' (id, \"pagePath\", \"pageTitle\", brand, referrer, \"deviceType\", \"timeSpentSec\", \"maxScrollPct\", \"clicksCount\", \"isExit\", \"createdAt\").",
             parameters: {
               type: "OBJECT",
               properties: {

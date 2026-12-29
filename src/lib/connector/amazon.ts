@@ -14,6 +14,8 @@ export interface RawAmazonKeywordRow {
   clicks: number;
   orders: number;
   sales: number;
+  bidAmount?: number | null;
+  biddingStrategy?: string | null;
 }
 
 export class AmazonAdsConnector implements AdPlatformConnector {
@@ -430,11 +432,24 @@ export class AmazonAdsConnector implements AdPlatformConnector {
     ]);
 
     const campNameMap = new Map<string, string>(spCampaigns.map((c) => [c.id, c.name]));
+    const campBidStrategyMap = new Map<string, string>(
+      spCampaigns.map((c) => [c.id, String(c.rawResponse?.bidding?.strategy || c.rawResponse?.targetingType || "")]).filter(([, v]) => Boolean(v)) as Array<[string, string]>
+    );
     const adGroupNameMap = new Map<string, string>(spAdGroups.map((a) => [a.id, a.name]));
+    const adGroupBidMap = new Map<string, number>(
+      spAdGroups
+        .filter((a) => a.rawResponse?.defaultBid != null)
+        .map((a) => [a.id, Number(a.rawResponse.defaultBid)])
+    );
     const kwStatusMap = new Map<string, string>();
+    const kwBidMap = new Map<string, number>();
     for (const k of spKeywordsMeta) {
       if (k.keywordId) {
-        kwStatusMap.set(String(k.keywordId), String(k.state || "ENABLED").toUpperCase());
+        const kid = String(k.keywordId);
+        kwStatusMap.set(kid, String(k.state || "ENABLED").toUpperCase());
+        if (k.bid != null && !isNaN(Number(k.bid))) {
+          kwBidMap.set(kid, Number(k.bid));
+        }
       }
     }
 
@@ -460,19 +475,23 @@ export class AmazonAdsConnector implements AdPlatformConnector {
       for (const r of kwReport) {
         if (!r.keywordText) continue;
         const cid = String(r.campaignId || "");
+        const agid = String(r.adGroupId || "");
+        const kid = String(r.keywordId || "");
         rows.push({
           campaignId: cid ? `amz_${cid}` : `amz_kw_${String(r.campaignName || "unknown")}`,
           campaignName: String(r.campaignName || campNameMap.get(cid) || "Amazon Campaign"),
-          adGroupName: String(r.adGroupName || adGroupNameMap.get(String(r.adGroupId || "")) || ""),
+          adGroupName: String(r.adGroupName || adGroupNameMap.get(agid) || ""),
           keywordText: String(r.keywordText).trim(),
           matchType: String(r.matchType || "MANUAL").toUpperCase(),
           targetingType: "KEYWORD",
-          status: kwStatusMap.get(String(r.keywordId || "")) || "ENABLED",
+          status: kwStatusMap.get(kid) || "ENABLED",
           spend: Number(r.cost || 0),
           impressions: Number(r.impressions || 0),
           clicks: Number(r.clicks || 0),
           orders: Number(r.attributedConversions14d || 0),
-          sales: Number(r.attributedSales14d || 0)
+          sales: Number(r.attributedSales14d || 0),
+          bidAmount: kwBidMap.get(kid) ?? adGroupBidMap.get(agid) ?? null,
+          biddingStrategy: campBidStrategyMap.get(cid) || null
         });
       }
 
@@ -480,19 +499,23 @@ export class AmazonAdsConnector implements AdPlatformConnector {
         const queryText = String(r.query || "").trim();
         if (!queryText) continue;
         const cid = String(r.campaignId || "");
+        const agid = String(r.adGroupId || "");
+        const kid = String(r.keywordId || "");
         rows.push({
           campaignId: cid ? `amz_${cid}` : `amz_st_${String(r.campaignName || "unknown")}`,
           campaignName: String(r.campaignName || campNameMap.get(cid) || "Amazon Campaign"),
-          adGroupName: String(r.adGroupName || adGroupNameMap.get(String(r.adGroupId || "")) || ""),
+          adGroupName: String(r.adGroupName || adGroupNameMap.get(agid) || ""),
           keywordText: queryText,
           matchType: "SEARCH_TERM",
           targetingType: "SEARCH_TERM",
-          status: kwStatusMap.get(String(r.keywordId || "")) || "ENABLED",
+          status: kwStatusMap.get(kid) || "ENABLED",
           spend: Number(r.cost || 0),
           impressions: Number(r.impressions || 0),
           clicks: Number(r.clicks || 0),
           orders: Number(r.attributedConversions14d || 0),
-          sales: Number(r.attributedSales14d || 0)
+          sales: Number(r.attributedSales14d || 0),
+          bidAmount: kwBidMap.get(kid) ?? adGroupBidMap.get(agid) ?? null,
+          biddingStrategy: campBidStrategyMap.get(cid) || null
         });
       }
     }

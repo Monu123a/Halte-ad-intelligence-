@@ -59,6 +59,7 @@ model AdConnection {
   campaigns        Campaign[]
   geoMetrics       GeoMetric[]
   keywordMetrics   KeywordMetric[]
+  adTimingMetrics  AdTimingMetric[]
 }
 
 enum ConnStatus {
@@ -337,16 +338,59 @@ model KeywordMetric {
   orders         Int          @default(0)
   ctr            Float        @default(0)
   cpc            Float        @default(0)
-  acos           Float?
-  roas           Float?
-  qualityScore   Int?
-  dateWindow     String       @default("ALL_TIME") // 30d | 90d | 365d | ALL_TIME
-  updatedAt      DateTime     @updatedAt
+  acos                Float?
+  roas                Float?
+  qualityScore        Int?
+  bidAmount           Float?
+  biddingStrategy     String?
+  topImpressionPct    Float?
+  absTopImpressionPct Float?
+  impressionShare     Float?
+  lostRankIS          Float?
+  creativeQuality     String?
+  landingPageExp      String?
+  expectedCtr         String?
+  suggestedBidLow     Float?
+  suggestedBidHigh    Float?
+  placement           String?
+  dateWindow          String       @default("ALL_TIME") // 30d | 90d | 365d | ALL_TIME
+  updatedAt           DateTime     @updatedAt
 
   @@unique([adConnectionId, platform, campaignId, adGroupName, keywordText, matchType, targetingType, dateWindow])
   @@index([platform])
   @@index([campaignId])
   @@index([targetingType])
+  @@index([brand])
+}
+
+model AdTimingMetric {
+  id             String       @id @default(cuid())
+  adConnectionId String
+  adConnection   AdConnection @relation(fields: [adConnectionId], references: [id], onDelete: Cascade)
+  platform       AdPlatform
+  granularity    String       // HOUR_OF_DAY | DAY_OF_WEEK | DAY_HOUR | AD_SCHEDULE
+  campaignId     String       @default("ALL")
+  campaignName   String       @default("All Campaigns")
+  brand          String?
+  dayOfWeek      Int          @default(-1) // 0=Sunday .. 6=Saturday, -1 when not applicable
+  dayName        String?      // Monday .. Sunday
+  hourOfDay      Int          @default(-1) // 0..23, -1 when not applicable
+  endHour        Int?         // For AD_SCHEDULE end hour
+  bidModifier    Float?       // For AD_SCHEDULE bid adjustment multiplier (e.g. 1.2 = +20%)
+  spend          Decimal      @default(0)
+  impressions    Int          @default(0)
+  clicks         Int          @default(0)
+  conversions    Float        @default(0)
+  sales          Decimal      @default(0)
+  ctr            Float        @default(0)
+  cpc            Float        @default(0)
+  roas           Float?
+  acos           Float?
+  dateWindow     String       @default("30d")
+  updatedAt      DateTime     @updatedAt
+
+  @@unique([adConnectionId, platform, granularity, campaignId, dayOfWeek, hourOfDay, dateWindow])
+  @@index([platform, granularity])
   @@index([brand])
 }
 

@@ -22,8 +22,50 @@ export interface KeywordRow {
   acos: number | null;
   roas: number | null;
   qualityScore: number | null;
+  bidAmount?: number | null;
+  biddingStrategy?: string | null;
+  topImpressionPct?: number | null;
+  absTopImpressionPct?: number | null;
+  impressionShare?: number | null;
+  lostRankIS?: number | null;
+  creativeQuality?: string | null;
+  landingPageExp?: string | null;
+  expectedCtr?: string | null;
+  suggestedBidLow?: number | null;
+  suggestedBidHigh?: number | null;
+  placement?: string | null;
   isWasted?: boolean;
   wasteReason?: string | null;
+}
+
+export interface TimingRow {
+  id: string;
+  platform: "GOOGLE" | "AMAZON";
+  granularity: string;
+  dayOfWeek: number;
+  dayName: string | null;
+  hourOfDay: number;
+  spend: number;
+  impressions: number;
+  clicks: number;
+  conversions: number;
+  sales: number;
+  ctr: number;
+  cpc: number;
+  roas: number | null;
+  acos: number | null;
+}
+
+export interface AdScheduleRow {
+  id: string;
+  campaignId: string;
+  campaignName: string;
+  brand: string;
+  dayOfWeek: number;
+  dayName: string | null;
+  startHour: number;
+  endHour: number | null;
+  bidModifier: number | null;
 }
 
 export interface KeywordResearchBlueprint {
@@ -69,6 +111,22 @@ export interface AmazonTargetingStrategyRow {
   roas: number | null;
 }
 
+export interface AmazonCampaignBiddingRow {
+  campaignId: string;
+  campaignName: string;
+  brand: string;
+  strategy: string;
+  spend: number;
+  clicks: number;
+  orders: number;
+  sales: number;
+  cpc: number;
+  breakEvenCpc: number | null;
+  acos: number | null;
+  roas: number | null;
+  bidAction: string;
+}
+
 export interface KeywordIntelligencePayload {
   google: {
     targetedKeywords: KeywordRow[];
@@ -76,6 +134,9 @@ export interface KeywordIntelligencePayload {
     wastedSearchTerms: KeywordRow[];
     topWinners: KeywordRow[];
     geoBreakdown: GoogleGeoSummaryRow[];
+    timingByHour: TimingRow[];
+    timingByDay: TimingRow[];
+    adSchedules: AdScheduleRow[];
     totalKeywordSpend: number;
     totalKeywordConversions: number;
   };
@@ -85,6 +146,9 @@ export interface KeywordIntelligencePayload {
     searchTerms: KeywordRow[];
     wastedSearchTerms: KeywordRow[];
     strategyBreakdown: AmazonTargetingStrategyRow[];
+    campaignBiddingRows: AmazonCampaignBiddingRow[];
+    timingByDay: TimingRow[];
+    timingByHour: TimingRow[];
     hasGranularKeywordReport: boolean;
   };
   researchBlueprints: KeywordResearchBlueprint[];
@@ -363,7 +427,7 @@ function classifyWaste(kw: {
 }
 
 export async function getKeywordIntelligenceData(): Promise<KeywordIntelligencePayload> {
-  const [kwMetrics, googleGeoMetrics, amazonCampaigns] = await Promise.all([
+  const [kwMetrics, googleGeoMetrics, amazonCampaigns, timingMetrics] = await Promise.all([
     prisma.keywordMetric.findMany({
       orderBy: [{ spend: "desc" }, { impressions: "desc" }]
     }),
@@ -377,8 +441,12 @@ export async function getKeywordIntelligenceData(): Promise<KeywordIntelligenceP
     prisma.campaign.findMany({
       where: { adConnection: { platform: "AMAZON" } },
       include: {
+        brand: true,
         adSets: { include: { dailyMetrics: true } }
       }
+    }),
+    prisma.adTimingMetric.findMany({
+      orderBy: [{ dayOfWeek: "asc" }, { hourOfDay: "asc" }]
     })
   ]);
 
@@ -423,6 +491,18 @@ export async function getKeywordIntelligenceData(): Promise<KeywordIntelligenceP
       acos: m.acos,
       roas: m.roas,
       qualityScore: m.qualityScore,
+      bidAmount: m.bidAmount,
+      biddingStrategy: m.biddingStrategy,
+      topImpressionPct: m.topImpressionPct,
+      absTopImpressionPct: m.absTopImpressionPct,
+      impressionShare: m.impressionShare,
+      lostRankIS: m.lostRankIS,
+      creativeQuality: m.creativeQuality,
+      landingPageExp: m.landingPageExp,
+      expectedCtr: m.expectedCtr,
+      suggestedBidLow: m.suggestedBidLow,
+      suggestedBidHigh: m.suggestedBidHigh,
+      placement: m.placement,
       isWasted: waste.isWasted,
       wasteReason: waste.reason
     };
@@ -509,6 +589,154 @@ export async function getKeywordIntelligenceData(): Promise<KeywordIntelligenceP
     }))
     .sort((a, b) => b.spend - a.spend);
 
+  // Campaign-level Amazon Bidding & Break-Even CPC diagnostics
+  const campaignBiddingRows: AmazonCampaignBiddingRow[] = [];
+  const amzDowMap = new Map<number, { dayName: string; spend: number; impressions: number; clicks: number; orders: number; sales: number }>();
+  const dayNames = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
+
+  for (const c of amazonCampaigns) {
+    let cSpend = 0;
+    let cClicks = 0;
+    let cOrders = 0;
+    let cSales = 0;
+
+    for (const a of c.adSets) {
+      for (const dm of a.dailyMetrics) {
+        const s = Number(dm.spend);
+        const raw = (dm.rawResponse as any) || {};
+        const o = Number(raw?.orders || raw?.conversions || 0);
+        const rev = Number(raw?.sales || 0);
+        cSpend += s;
+        cClicks += dm.clicks;
+        cOrders += o;
+        cSales += rev;
+
+        const dt = new Date(dm.date);
+        const ist = new Date(dt.getTime() + 330 * 60 * 1000);
+        const dow = ist.getUTCDay();
+        const curDay = amzDowMap.get(dow) || { dayName: dayNames[dow], spend: 0, impressions: 0, clicks: 0, orders: 0, sales: 0 };
+        curDay.spend += s;
+        curDay.impressions += dm.impressions;
+        curDay.clicks += dm.clicks;
+        curDay.orders += o;
+        curDay.sales += rev;
+        amzDowMap.set(dow, curDay);
+      }
+    }
+
+    if (cSpend > 0 || cSales > 0) {
+      const roas = cSpend > 0 ? Math.round((cSales / cSpend) * 100) / 100 : null;
+      const acos = cSales > 0 ? Math.round((cSpend / cSales) * 1000) / 10 : null;
+      const cpc = cClicks > 0 ? Math.round((cSpend / cClicks) * 100) / 100 : 0;
+      // Target 25% ACOS break-even CPC when clicks exist
+      const breakEvenCpc = cClicks > 0 && cSales > 0 ? Math.round(((cSales * 0.25) / cClicks) * 100) / 100 : null;
+      const nameLower = c.name.toLowerCase();
+      const strategy = (c.objective || "SP").toUpperCase().includes("SB")
+        ? "Sponsored Brands"
+        : nameLower.includes("manual") || nameLower.includes("kw")
+        ? "Manual Keyword"
+        : nameLower.includes("auto")
+        ? "Auto Discovery"
+        : c.objective || "Sponsored Products";
+
+      let bidAction = "Hold & Monitor";
+      if (cSpend >= 500 && cSales === 0) bidAction = "Pause / Lower Bids -40%";
+      else if (roas != null && roas >= 4) bidAction = "Increase Bid +20% / Scale Budget";
+      else if (acos != null && acos > 45) bidAction = "Trim Bids -25% & Add Negatives";
+      else if (roas != null && roas >= 2.5) bidAction = "Efficient (Optimize Placements)";
+
+      campaignBiddingRows.push({
+        campaignId: c.id,
+        campaignName: c.name,
+        brand: c.brand?.name || "Halte / General",
+        strategy,
+        spend: Math.round(cSpend),
+        clicks: cClicks,
+        orders: cOrders,
+        sales: Math.round(cSales),
+        cpc,
+        breakEvenCpc,
+        acos,
+        roas,
+        bidAction
+      });
+    }
+  }
+  campaignBiddingRows.sort((a, b) => b.spend - a.spend);
+
+  const mapTiming = (t: typeof timingMetrics[0]): TimingRow => ({
+    id: t.id,
+    platform: t.platform as "GOOGLE" | "AMAZON",
+    granularity: t.granularity,
+    dayOfWeek: t.dayOfWeek,
+    dayName: t.dayName,
+    hourOfDay: t.hourOfDay,
+    spend: Math.round(Number(t.spend) * 100) / 100,
+    impressions: t.impressions,
+    clicks: t.clicks,
+    conversions: Math.round(t.conversions * 100) / 100,
+    sales: Math.round(Number(t.sales) * 100) / 100,
+    ctr: t.ctr,
+    cpc: t.cpc,
+    roas: t.roas,
+    acos: t.acos
+  });
+
+  const googleTimingByHour = timingMetrics
+    .filter((t) => t.platform === "GOOGLE" && t.granularity === "HOUR_OF_DAY" && t.campaignId === "ALL")
+    .map(mapTiming)
+    .sort((a, b) => a.hourOfDay - b.hourOfDay);
+
+  const googleTimingByDay = timingMetrics
+    .filter((t) => t.platform === "GOOGLE" && t.granularity === "DAY_OF_WEEK" && t.campaignId === "ALL")
+    .map(mapTiming)
+    .sort((a, b) => ((a.dayOfWeek + 6) % 7) - ((b.dayOfWeek + 6) % 7));
+
+  const googleAdSchedules: AdScheduleRow[] = timingMetrics
+    .filter((t) => t.platform === "GOOGLE" && t.granularity === "AD_SCHEDULE")
+    .map((t) => ({
+      id: t.id,
+      campaignId: t.campaignId,
+      campaignName: t.campaignName,
+      brand: t.brand || "Halte / General",
+      dayOfWeek: t.dayOfWeek,
+      dayName: t.dayName,
+      startHour: t.hourOfDay,
+      endHour: t.endHour,
+      bidModifier: t.bidModifier
+    }))
+    .sort((a, b) => a.campaignName.localeCompare(b.campaignName) || ((a.dayOfWeek + 6) % 7) - ((b.dayOfWeek + 6) % 7));
+
+  const dbAmzHours = timingMetrics
+    .filter((t) => t.platform === "AMAZON" && t.granularity === "HOUR_OF_DAY")
+    .map(mapTiming)
+    .sort((a, b) => a.hourOfDay - b.hourOfDay);
+
+  const dbAmzDays = timingMetrics
+    .filter((t) => t.platform === "AMAZON" && t.granularity === "DAY_OF_WEEK")
+    .map(mapTiming)
+    .sort((a, b) => ((a.dayOfWeek + 6) % 7) - ((b.dayOfWeek + 6) % 7));
+
+  const derivedAmzDays: TimingRow[] = Array.from(amzDowMap.entries())
+    .map(([dow, d]) => ({
+      id: `amz-dow-${dow}`,
+      platform: "AMAZON" as const,
+      granularity: "DAY_OF_WEEK",
+      dayOfWeek: dow,
+      dayName: d.dayName,
+      hourOfDay: -1,
+      spend: Math.round(d.spend * 100) / 100,
+      impressions: d.impressions,
+      clicks: d.clicks,
+      conversions: d.orders,
+      sales: Math.round(d.sales * 100) / 100,
+      ctr: d.impressions > 0 ? Math.round((d.clicks / d.impressions) * 10000) / 100 : 0,
+      cpc: d.clicks > 0 ? Math.round((d.spend / d.clicks) * 100) / 100 : 0,
+      roas: d.spend > 0 ? Math.round((d.sales / d.spend) * 100) / 100 : null,
+      acos: d.sales > 0 ? Math.round((d.spend / d.sales) * 1000) / 10 : null
+    }))
+    .sort((a, b) => ((a.dayOfWeek + 6) % 7) - ((b.dayOfWeek + 6) % 7));
+
   return {
     google: {
       targetedKeywords,
@@ -516,6 +744,9 @@ export async function getKeywordIntelligenceData(): Promise<KeywordIntelligenceP
       wastedSearchTerms,
       topWinners,
       geoBreakdown,
+      timingByHour: googleTimingByHour,
+      timingByDay: googleTimingByDay,
+      adSchedules: googleAdSchedules,
       totalKeywordSpend: Math.round(targetedKeywords.reduce((s, k) => s + k.spend, 0)),
       totalKeywordConversions: Math.round(targetedKeywords.reduce((s, k) => s + k.conversions, 0))
     },
@@ -525,6 +756,9 @@ export async function getKeywordIntelligenceData(): Promise<KeywordIntelligenceP
       searchTerms: amazonSearchTerms,
       wastedSearchTerms: amazonWastedSearchTerms,
       strategyBreakdown,
+      campaignBiddingRows,
+      timingByDay: dbAmzDays.length > 0 ? dbAmzDays : derivedAmzDays,
+      timingByHour: dbAmzHours,
       hasGranularKeywordReport: amazonKeywordsAndSearchTerms.length > 0
     },
     researchBlueprints: KEYWORD_RESEARCH_BLUEPRINTS

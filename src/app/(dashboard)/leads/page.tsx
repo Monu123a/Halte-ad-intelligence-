@@ -37,7 +37,7 @@ export default async function LeadsPage({ searchParams }: { searchParams: { tag?
   const session = await getSession();
   const isAdmin = session?.role === "ADMIN" || session?.role === "MASTER";
   
-  const [leads, adSets, users] = await Promise.all([
+  const [leads, adSets, users, latestLeadAgg] = await Promise.all([
     getLeadsData(currentTag, query),
     getCachedAdSets(),
     isAdmin
@@ -46,7 +46,11 @@ export default async function LeadsPage({ searchParams }: { searchParams: { tag?
           select: { id: true, email: true, role: true, createdAt: true },
           orderBy: { createdAt: "desc" }
         })
-      : []
+      : [],
+    prisma.lead.aggregate({
+      _max: { createdAt: true, updatedAt: true },
+      _count: { id: true }
+    })
   ]);
 
   return (
@@ -57,6 +61,8 @@ export default async function LeadsPage({ searchParams }: { searchParams: { tag?
       isAdmin={isAdmin}
       initialUsers={users}
       currentUserId={session?.id}
+      latestLeadAt={latestLeadAgg._max.createdAt?.toISOString() || null}
+      totalLeadsCount={latestLeadAgg._count.id}
     />
   );
 }

@@ -51,72 +51,85 @@ export async function POST(req: Request) {
   // Support batch { leads: [...] }, raw array [...], single object, or Evolution API v2 events
   let rawLeads: any[] = [];
   
-  // 2a. Evolution API v2 payload format
-  if (body && (body.event === "messages.upsert" || body.data?.key)) {
-    const data = body.data;
-    const isFromMe = Boolean(data?.key?.fromMe);
+  // 2a. Evolution API v2 payload format (handles both lowercase/uppercase events & @lid JIDs)
+  const evName = typeof body?.event === "string" ? body.event.toLowerCase() : "";
+  if (body && (evName === "messages.upsert" || evName === "messages_upsert" || body.data?.key || Array.isArray(body.data))) {
+    const items = Array.isArray(body.data) ? body.data : [body.data];
+    const parsedItems: any[] = [];
 
-    const remoteJid = String(data?.key?.remoteJid || "");
-    if (remoteJid.includes("status@broadcast") || remoteJid.includes("@g.us")) {
-      return NextResponse.json({ success: true, ignored: true, reason: "Status broadcast or group message" });
-    }
+    for (const data of items) {
+      if (!data?.key) continue;
+      const isFromMe = Boolean(data?.key?.fromMe);
 
-    const cleanPhone = remoteJid.replace(/@.*$/, "");
-    const pushName = !isFromMe && data?.pushName ? String(data.pushName).trim() : "";
-    const contactRef = pushName ? `${pushName} (+${cleanPhone})` : (cleanPhone ? `+${cleanPhone}` : "Unknown");
+      const remoteJid = String(data?.key?.remoteJid || "");
+      if (remoteJid.includes("status@broadcast") || remoteJid.includes("@g.us")) {
+        continue;
+      }
 
-    // Extract rich message text from any WhatsApp message type
-    const msg = data?.message || {};
-    let text = "";
+      // Support Baileys/WhatsApp @lid JIDs by preferring remoteJidAlt / senderPn when present
+      const preferredJid = remoteJid.endsWith("@lid")
+        ? String(data?.key?.remoteJidAlt || data?.key?.senderPn || data?.key?.participant || remoteJid)
+        : remoteJid;
+      const cleanPhone = preferredJid.replace(/@.*$/, "").replace(/\D/g, "");
+      const pushName = !isFromMe && data?.pushName ? String(data.pushName).trim() : "";
+      const contactRef = pushName ? `${pushName} (+${cleanPhone})` : (cleanPhone ? `+${cleanPhone}` : "Unknown");
 
-    if (msg.conversation) {
-      text = msg.conversation;
-    } else if (msg.extendedTextMessage?.text) {
-      text = msg.extendedTextMessage.text;
-    } else if (msg.imageMessage) {
-      text = msg.imageMessage.caption ? `[Photo] ${msg.imageMessage.caption}` : "[Photo / Image]";
-    } else if (msg.videoMessage) {
-      text = msg.videoMessage.caption ? `[Video] ${msg.videoMessage.caption}` : "[Video]";
-    } else if (msg.documentMessage) {
-      const docName = msg.documentMessage.fileName || msg.documentMessage.title || "File";
-      const docCaption = msg.documentMessage.caption ? ` - ${msg.documentMessage.caption}` : "";
-      text = `[Document: ${docName}${docCaption}]`;
-    } else if (msg.locationMessage) {
-      const locName = msg.locationMessage.name || msg.locationMessage.address || "Pinned Location";
-      text = `[Location: ${locName}]`;
-    } else if (msg.audioMessage) {
-      text = "[Voice Note / Audio]";
-    } else if (msg.contactMessage) {
-      text = `[Contact Card: ${msg.contactMessage.displayName || "Contact"}]`;
-    } else if (msg.stickerMessage) {
-      text = "[Sticker]";
-    } else {
-      text = "[Media / Action message]";
-    }
+      // Extract rich message text from any WhatsApp message type
+      const msg = data?.message || {};
+      let text = "";
 
-    // Format clean instance name (e.g. Phone 1, Phone 2)
-    const rawInstance = body.instance ? String(body.instance).replace(/_/g, " ").trim() : "";
-    const instanceName = rawInstance 
-      ? (rawInstance.toLowerCase().includes("phone") 
-          ? rawInstance.replace(/\b\w/g, (c: string) => c.toUpperCase()) 
-          : `Phone ${rawInstance.replace(/\b\w/g, (c: string) => c.toUpperCase())}`)
-      : "WhatsApp";
+      if (msg.conversation) {
+        text = msg.conversation;
+      } else if (msg.extendedTextMessage?.text) {
+        text = msg.extendedTextMessage.text;
+      } else if (msg.imageMessage) {
+        text = msg.imageMessage.caption ? `[Photo] ${msg.imageMessage.caption}` : "[Photo / Image]";
+      } else if (msg.videoMessage) {
+        text = msg.videoMessage.caption ? `[Video] ${msg.videoMessage.caption}` : "[Video]";
+      } else if (msg.documentMessage) {
+        const docName = msg.documentMessage.fileName || msg.documentMessage.title || "File";
+        const docCaption = msg.documentMessage.caption ? ` - ${msg.documentMessage.caption}` : "";
+        text = `[Document: ${docName}${docCaption}]`;
+      } else if (msg.locationMessage) {
+        const locName = msg.locationMessage.name || msg.locationMessage.address || "Pinned Location";
+        text = `[Location: ${locName}]`;
+      } else if (msg.audioMessage) {
+        text = "[Voice Note / Audio]";
+      } else if (msg.contactMessage) {
+        text = `[Contact Card: ${msg.contactMessage.displayName || "Contact"}]`;
+      } else if (msg.stickerMessage) {
+        text = "[Sticker]";
+      } else {
+        text = "[Media / Action message]";
+      }
 
-    // Tag team replies with [Team • Phone X] and incoming with [Phone X]
-    const instanceLabel = isFromMe 
-      ? `[Team • ${instanceName}] ` 
-      : (instanceName ? `[${instanceName}] ` : "");
-    const messageText = `${instanceLabel}${text}`;
+      // Format clean instance name (e.g. Phone 1, Phone 2)
+      const rawInstance = body.instance ? String(body.instance).replace(/_/g, " ").trim() : "";
+      const instanceName = rawInstance
+        ? (rawInstance.toLowerCase().includes("phone")
+            ? rawInstance.replace(/\b\w/g, (c: string) => c.toUpperCase())
+            : `Phone ${rawInstance.replace(/\b\w/g, (c: string) => c.toUpperCase())}`)
+        : "WhatsApp";
 
-    rawLeads = [
-      {
+      // Tag team replies with [Team • Phone X] and incoming with [Phone X]
+      const instanceLabel = isFromMe
+        ? `[Team • ${instanceName}] `
+        : (instanceName ? `[${instanceName}] ` : "");
+      const messageText = `${instanceLabel}${text}`;
+
+      parsedItems.push({
         contactRef,
         messageText,
         adSetId: null,
         isFromMe,
         instance: instanceName
-      }
-    ];
+      });
+    }
+
+    if (parsedItems.length === 0) {
+      return NextResponse.json({ success: true, ignored: true, reason: "Status broadcast, group, or empty event" });
+    }
+    rawLeads = parsedItems;
   } else if (Array.isArray(body)) {
     rawLeads = body;
   } else if (body && Array.isArray(body.leads)) {

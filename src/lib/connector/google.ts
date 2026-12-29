@@ -299,7 +299,8 @@ export class GoogleAdsConnector implements AdPlatformConnector {
   }
 
   /**
-   * Fetches keyword criteria metrics (keyword_view) and actual buyer search queries (search_term_view).
+   * Fetches keyword criteria metrics (keyword_view) including CPC bids & auction quality signals,
+   * plus actual buyer search queries (search_term_view).
    */
   async fetchKeywordAndSearchTermMetrics(
     accessToken: string,
@@ -319,18 +320,36 @@ export class GoogleAdsConnector implements AdPlatformConnector {
     conversions: number;
     sales: number;
     qualityScore: number | null;
+    bidAmount: number | null;
+    biddingStrategy: string | null;
+    topImpressionPct: number | null;
+    absTopImpressionPct: number | null;
+    impressionShare: number | null;
+    lostRankIS: number | null;
+    creativeQuality: string | null;
+    landingPageExp: string | null;
+    expectedCtr: string | null;
     dateWindow: string;
   }>> {
     const loginCid = metadata?.loginCustomerId;
     const rows: Array<any> = [];
 
-    // 1. Targeted Keywords (keyword_view) - All-time & Recent active
+    // 1. Targeted Keywords (keyword_view) - All-time & active bidding/quality telemetry
     try {
       const kwQuery = `
         SELECT ad_group_criterion.keyword.text, ad_group_criterion.keyword.match_type,
-               ad_group_criterion.status, ad_group_criterion.quality_info.quality_score,
-               campaign.id, campaign.name, ad_group.name,
-               metrics.impressions, metrics.clicks, metrics.cost_micros, metrics.conversions, metrics.conversions_value
+               ad_group_criterion.status, ad_group_criterion.cpc_bid_micros,
+               ad_group_criterion.effective_cpc_bid_micros,
+               ad_group_criterion.quality_info.quality_score,
+               ad_group_criterion.quality_info.creative_quality_score,
+               ad_group_criterion.quality_info.post_click_quality_score,
+               ad_group_criterion.quality_info.search_predicted_ctr,
+               campaign.id, campaign.name, campaign.bidding_strategy_type,
+               ad_group.name, ad_group.cpc_bid_micros,
+               metrics.impressions, metrics.clicks, metrics.cost_micros,
+               metrics.conversions, metrics.conversions_value,
+               metrics.top_impression_percentage, metrics.absolute_top_impression_percentage,
+               metrics.search_impression_share, metrics.search_rank_lost_impression_share
         FROM keyword_view
         WHERE metrics.impressions > 0
         ORDER BY metrics.cost_micros DESC
@@ -340,6 +359,14 @@ export class GoogleAdsConnector implements AdPlatformConnector {
       for (const r of kwRes) {
         const kwText = r.adGroupCriterion?.keyword?.text;
         if (!kwText) continue;
+        const bidMicros =
+          r.adGroupCriterion?.effectiveCpcBidMicros ??
+          r.adGroupCriterion?.cpcBidMicros ??
+          r.adGroup?.cpcBidMicros ??
+          null;
+        const bidAmount = bidMicros != null ? Math.round((Number(bidMicros) / 1000000) * 100) / 100 : null;
+        const toPct = (v: any) => (v != null && !isNaN(Number(v)) ? Math.round(Number(v) * 1000) / 10 : null);
+
         rows.push({
           campaignId: r.campaign?.id?.toString() || "",
           campaignName: r.campaign?.name || "Unknown Campaign",
@@ -354,6 +381,15 @@ export class GoogleAdsConnector implements AdPlatformConnector {
           conversions: Number(r.metrics?.conversions || 0),
           sales: Number(r.metrics?.conversionsValue || 0),
           qualityScore: r.adGroupCriterion?.qualityInfo?.qualityScore ?? null,
+          bidAmount,
+          biddingStrategy: r.campaign?.biddingStrategyType || null,
+          topImpressionPct: toPct(r.metrics?.topImpressionPercentage),
+          absTopImpressionPct: toPct(r.metrics?.absoluteTopImpressionPercentage),
+          impressionShare: toPct(r.metrics?.searchImpressionShare),
+          lostRankIS: toPct(r.metrics?.searchRankLostImpressionShare),
+          creativeQuality: r.adGroupCriterion?.qualityInfo?.creativeQualityScore || null,
+          landingPageExp: r.adGroupCriterion?.qualityInfo?.postClickQualityScore || null,
+          expectedCtr: r.adGroupCriterion?.qualityInfo?.searchPredictedCtr || null,
           dateWindow: "ALL_TIME"
         });
       }
@@ -367,7 +403,7 @@ export class GoogleAdsConnector implements AdPlatformConnector {
       const startDt = new Date(Date.now() - 365 * 24 * 60 * 60 * 1000).toISOString().split("T")[0];
       const stQuery = `
         SELECT search_term_view.search_term, search_term_view.status,
-               campaign.id, campaign.name, ad_group.name,
+               campaign.id, campaign.name, campaign.bidding_strategy_type, ad_group.name,
                metrics.impressions, metrics.clicks, metrics.cost_micros, metrics.conversions, metrics.conversions_value
         FROM search_term_view
         WHERE segments.date >= '${startDt}' AND segments.date <= '${end}' AND metrics.impressions > 0
@@ -392,11 +428,211 @@ export class GoogleAdsConnector implements AdPlatformConnector {
           conversions: Number(r.metrics?.conversions || 0),
           sales: Number(r.metrics?.conversionsValue || 0),
           qualityScore: null,
+          bidAmount: null,
+          biddingStrategy: r.campaign?.biddingStrategyType || null,
+          topImpressionPct: null,
+          absTopImpressionPct: null,
+          impressionShare: null,
+          lostRankIS: null,
+          creativeQuality: null,
+          landingPageExp: null,
+          expectedCtr: null,
           dateWindow: "365d"
         });
       }
     } catch (e: any) {
       console.warn("Could not fetch Google search_term_view:", e.message);
+    }
+
+    return rows;
+  }
+
+  /**
+   * Fetches Day-of-Week and Hour-of-Day performance segments plus active Ad Schedule bid modifiers.
+   */
+  async fetchTimingAndScheduleMetrics(
+    accessToken: string,
+    adAccountId: string,
+    metadata?: any
+  ): Promise<Array<{
+    granularity: "HOUR_OF_DAY" | "DAY_OF_WEEK" | "DAY_HOUR" | "AD_SCHEDULE";
+    campaignId: string;
+    campaignName: string;
+    dayOfWeek: number;
+    dayName: string | null;
+    hourOfDay: number;
+    endHour: number | null;
+    bidModifier: number | null;
+    spend: number;
+    impressions: number;
+    clicks: number;
+    conversions: number;
+    sales: number;
+    dateWindow: string;
+  }>> {
+    const loginCid = metadata?.loginCustomerId;
+    const dayIndexMap: Record<string, { idx: number; label: string }> = {
+      SUNDAY: { idx: 0, label: "Sunday" },
+      MONDAY: { idx: 1, label: "Monday" },
+      TUESDAY: { idx: 2, label: "Tuesday" },
+      WEDNESDAY: { idx: 3, label: "Wednesday" },
+      THURSDAY: { idx: 4, label: "Thursday" },
+      FRIDAY: { idx: 5, label: "Friday" },
+      SATURDAY: { idx: 6, label: "Saturday" }
+    };
+
+    const rows: Array<any> = [];
+
+    // 1. Hourly + Day-of-Week performance over LAST_30_DAYS
+    try {
+      const timingQuery = `
+        SELECT segments.day_of_week, segments.hour,
+               campaign.id, campaign.name,
+               metrics.impressions, metrics.clicks, metrics.cost_micros,
+               metrics.conversions, metrics.conversions_value
+        FROM campaign
+        WHERE segments.date DURING LAST_30_DAYS AND metrics.impressions > 0
+      `;
+      const res = await this.executeSearch(accessToken, adAccountId, timingQuery, loginCid);
+
+      const hourAgg = new Map<number, { spend: number; impressions: number; clicks: number; conversions: number; sales: number }>();
+      const dayAgg = new Map<number, { dayName: string; spend: number; impressions: number; clicks: number; conversions: number; sales: number }>();
+      const dayHourAgg = new Map<string, { dayOfWeek: number; dayName: string; hourOfDay: number; spend: number; impressions: number; clicks: number; conversions: number; sales: number }>();
+
+      for (const r of res) {
+        const dayKey = String(r.segments?.dayOfWeek || "").toUpperCase();
+        const dayMeta = dayIndexMap[dayKey];
+        const hour = Number(r.segments?.hour);
+        if (!dayMeta || isNaN(hour)) continue;
+
+        const spend = Number(r.metrics?.costMicros || 0) / 1000000;
+        const impressions = Number(r.metrics?.impressions || 0);
+        const clicks = Number(r.metrics?.clicks || 0);
+        const conversions = Number(r.metrics?.conversions || 0);
+        const sales = Number(r.metrics?.conversionsValue || 0);
+
+        const hCur = hourAgg.get(hour) || { spend: 0, impressions: 0, clicks: 0, conversions: 0, sales: 0 };
+        hCur.spend += spend;
+        hCur.impressions += impressions;
+        hCur.clicks += clicks;
+        hCur.conversions += conversions;
+        hCur.sales += sales;
+        hourAgg.set(hour, hCur);
+
+        const dCur = dayAgg.get(dayMeta.idx) || { dayName: dayMeta.label, spend: 0, impressions: 0, clicks: 0, conversions: 0, sales: 0 };
+        dCur.spend += spend;
+        dCur.impressions += impressions;
+        dCur.clicks += clicks;
+        dCur.conversions += conversions;
+        dCur.sales += sales;
+        dayAgg.set(dayMeta.idx, dCur);
+
+        const dhKey = `${dayMeta.idx}_${hour}`;
+        const dhCur = dayHourAgg.get(dhKey) || { dayOfWeek: dayMeta.idx, dayName: dayMeta.label, hourOfDay: hour, spend: 0, impressions: 0, clicks: 0, conversions: 0, sales: 0 };
+        dhCur.spend += spend;
+        dhCur.impressions += impressions;
+        dhCur.clicks += clicks;
+        dhCur.conversions += conversions;
+        dhCur.sales += sales;
+        dayHourAgg.set(dhKey, dhCur);
+      }
+
+      for (const [hourOfDay, m] of Array.from(hourAgg.entries())) {
+        rows.push({
+          granularity: "HOUR_OF_DAY",
+          campaignId: "ALL",
+          campaignName: "All Google Campaigns",
+          dayOfWeek: -1,
+          dayName: null,
+          hourOfDay,
+          endHour: hourOfDay + 1,
+          bidModifier: null,
+          spend: Math.round(m.spend * 100) / 100,
+          impressions: m.impressions,
+          clicks: m.clicks,
+          conversions: Math.round(m.conversions * 100) / 100,
+          sales: Math.round(m.sales * 100) / 100,
+          dateWindow: "30d"
+        });
+      }
+
+      for (const [dayOfWeek, m] of Array.from(dayAgg.entries())) {
+        rows.push({
+          granularity: "DAY_OF_WEEK",
+          campaignId: "ALL",
+          campaignName: "All Google Campaigns",
+          dayOfWeek,
+          dayName: m.dayName,
+          hourOfDay: -1,
+          endHour: null,
+          bidModifier: null,
+          spend: Math.round(m.spend * 100) / 100,
+          impressions: m.impressions,
+          clicks: m.clicks,
+          conversions: Math.round(m.conversions * 100) / 100,
+          sales: Math.round(m.sales * 100) / 100,
+          dateWindow: "30d"
+        });
+      }
+
+      for (const m of Array.from(dayHourAgg.values())) {
+        rows.push({
+          granularity: "DAY_HOUR",
+          campaignId: "ALL",
+          campaignName: "All Google Campaigns",
+          dayOfWeek: m.dayOfWeek,
+          dayName: m.dayName,
+          hourOfDay: m.hourOfDay,
+          endHour: m.hourOfDay + 1,
+          bidModifier: null,
+          spend: Math.round(m.spend * 100) / 100,
+          impressions: m.impressions,
+          clicks: m.clicks,
+          conversions: Math.round(m.conversions * 100) / 100,
+          sales: Math.round(m.sales * 100) / 100,
+          dateWindow: "30d"
+        });
+      }
+    } catch (e: any) {
+      console.warn("Could not fetch Google timing segments:", e.message);
+    }
+
+    // 2. Active Campaign Ad Schedule criteria & bid adjustments
+    try {
+      const schedQuery = `
+        SELECT campaign.id, campaign.name,
+               campaign_criterion.ad_schedule.day_of_week,
+               campaign_criterion.ad_schedule.start_hour,
+               campaign_criterion.ad_schedule.end_hour,
+               campaign_criterion.bid_modifier
+        FROM campaign_criterion
+        WHERE campaign_criterion.type = 'AD_SCHEDULE'
+        LIMIT 250
+      `;
+      const schedRes = await this.executeSearch(accessToken, adAccountId, schedQuery, loginCid);
+      for (const r of schedRes) {
+        const sched = r.campaignCriterion?.adSchedule;
+        const dayMeta = dayIndexMap[String(sched?.dayOfWeek || "").toUpperCase()];
+        if (!dayMeta || sched?.startHour == null) continue;
+        rows.push({
+          granularity: "AD_SCHEDULE",
+          campaignId: r.campaign?.id?.toString() || "ALL",
+          campaignName: r.campaign?.name || "Google Campaign",
+          dayOfWeek: dayMeta.idx,
+          dayName: dayMeta.label,
+          hourOfDay: Number(sched.startHour),
+          endHour: sched.endHour != null ? Number(sched.endHour) : null,
+          bidModifier: r.campaignCriterion?.bidModifier != null ? Number(r.campaignCriterion.bidModifier) : 1,
+          spend: 0,
+          impressions: 0,
+          clicks: 0,
+          conversions: 0,
+          sales: 0,
+          dateWindow: "ACTIVE"
+        });
+      }
+    } catch (e: any) {
+      console.warn("Could not fetch Google AD_SCHEDULE criteria:", e.message);
     }
 
     return rows;

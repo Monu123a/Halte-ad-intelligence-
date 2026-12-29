@@ -110,6 +110,31 @@ export interface AmazonKeywordMetricInput {
   clicks: number;
   orders: number;
   sales: number;
+  bidAmount?: number | null;
+  biddingStrategy?: string | null;
+  suggestedBidLow?: number | null;
+  suggestedBidHigh?: number | null;
+  topImpressionPct?: number | null;
+  impressionShare?: number | null;
+  placement?: string | null;
+  dateWindow?: string;
+}
+
+export interface AmazonTimingMetricInput {
+  granularity: "HOUR_OF_DAY" | "DAY_OF_WEEK" | "DAY_HOUR" | "AD_SCHEDULE";
+  campaignId: string;
+  campaignName: string;
+  brand?: string | null;
+  dayOfWeek: number;
+  dayName: string | null;
+  hourOfDay: number;
+  endHour?: number | null;
+  bidModifier?: number | null;
+  spend: number;
+  impressions: number;
+  clicks: number;
+  orders: number;
+  sales: number;
   dateWindow?: string;
 }
 
@@ -159,6 +184,13 @@ export async function upsertAmazonKeywords(
       cur.clicks += r.clicks;
       cur.orders += r.orders;
       cur.sales += r.sales;
+      if (cur.bidAmount == null && r.bidAmount != null) cur.bidAmount = r.bidAmount;
+      if (!cur.biddingStrategy && r.biddingStrategy) cur.biddingStrategy = r.biddingStrategy;
+      if (cur.suggestedBidLow == null && r.suggestedBidLow != null) cur.suggestedBidLow = r.suggestedBidLow;
+      if (cur.suggestedBidHigh == null && r.suggestedBidHigh != null) cur.suggestedBidHigh = r.suggestedBidHigh;
+      if (cur.topImpressionPct == null && r.topImpressionPct != null) cur.topImpressionPct = r.topImpressionPct;
+      if (cur.impressionShare == null && r.impressionShare != null) cur.impressionShare = r.impressionShare;
+      if (!cur.placement && r.placement) cur.placement = r.placement;
       if (r.status && cur.status === "ENABLED") {
         cur.status = r.status;
       }
@@ -212,6 +244,13 @@ export async function upsertAmazonKeywords(
           cpc,
           acos,
           roas,
+          bidAmount: kw.bidAmount ?? undefined,
+          biddingStrategy: kw.biddingStrategy ?? undefined,
+          suggestedBidLow: kw.suggestedBidLow ?? undefined,
+          suggestedBidHigh: kw.suggestedBidHigh ?? undefined,
+          topImpressionPct: kw.topImpressionPct ?? undefined,
+          impressionShare: kw.impressionShare ?? undefined,
+          placement: kw.placement ?? undefined,
         },
         create: {
           adConnectionId,
@@ -234,6 +273,13 @@ export async function upsertAmazonKeywords(
           cpc,
           acos,
           roas,
+          bidAmount: kw.bidAmount ?? null,
+          biddingStrategy: kw.biddingStrategy ?? null,
+          suggestedBidLow: kw.suggestedBidLow ?? null,
+          suggestedBidHigh: kw.suggestedBidHigh ?? null,
+          topImpressionPct: kw.topImpressionPct ?? null,
+          impressionShare: kw.impressionShare ?? null,
+          placement: kw.placement ?? null,
           dateWindow: win,
         },
       });
@@ -246,4 +292,99 @@ export async function upsertAmazonKeywords(
     keywordsCount: aggregated.filter((a) => a.targetingType === "KEYWORD").length,
     searchTermsCount: aggregated.filter((a) => a.targetingType === "SEARCH_TERM").length,
   };
+}
+
+/**
+ * Aggregates and upserts Amazon Day-of-Week / Hourly / Placement Timing metrics into AdTimingMetric.
+ */
+export async function upsertAmazonTimingMetrics(
+  adConnectionId: string,
+  rows: AmazonTimingMetricInput[],
+  dateWindow: string = "30d"
+): Promise<number> {
+  if (rows.length === 0) return 0;
+
+  const aggMap = new Map<string, AmazonTimingMetricInput>();
+  for (const r of rows) {
+    const win = r.dateWindow || dateWindow;
+    const key = `${r.granularity}|${r.campaignId}|${r.dayOfWeek}|${r.hourOfDay}|${win}`;
+    const cur = aggMap.get(key);
+    if (!cur) {
+      aggMap.set(key, { ...r, dateWindow: win });
+    } else {
+      cur.spend += r.spend;
+      cur.impressions += r.impressions;
+      cur.clicks += r.clicks;
+      cur.orders += r.orders;
+      cur.sales += r.sales;
+    }
+  }
+
+  const aggregated = Array.from(aggMap.values());
+  await pMap(
+    aggregated,
+    async (tm) => {
+      const ctr = tm.impressions > 0 ? Math.round((tm.clicks / tm.impressions) * 10000) / 100 : 0;
+      const cpc = tm.clicks > 0 ? Math.round((tm.spend / tm.clicks) * 100) / 100 : 0;
+      const acos = tm.sales > 0 ? Math.round((tm.spend / tm.sales) * 1000) / 10 : null;
+      const roas = tm.spend > 0 ? Math.round((tm.sales / tm.spend) * 100) / 100 : null;
+      const win = tm.dateWindow || dateWindow;
+
+      await prisma.adTimingMetric.upsert({
+        where: {
+          adConnectionId_platform_granularity_campaignId_dayOfWeek_hourOfDay_dateWindow: {
+            adConnectionId,
+            platform: "AMAZON",
+            granularity: tm.granularity,
+            campaignId: tm.campaignId,
+            dayOfWeek: tm.dayOfWeek,
+            hourOfDay: tm.hourOfDay,
+            dateWindow: win,
+          },
+        },
+        update: {
+          campaignName: tm.campaignName,
+          brand: tm.brand || "All Brands",
+          dayName: tm.dayName,
+          endHour: tm.endHour ?? null,
+          bidModifier: tm.bidModifier ?? null,
+          spend: Math.round(tm.spend * 100) / 100,
+          impressions: Math.round(tm.impressions),
+          clicks: Math.round(tm.clicks),
+          conversions: Math.round(tm.orders),
+          sales: Math.round(tm.sales * 100) / 100,
+          ctr,
+          cpc,
+          acos,
+          roas,
+        },
+        create: {
+          adConnectionId,
+          platform: "AMAZON",
+          granularity: tm.granularity,
+          campaignId: tm.campaignId,
+          campaignName: tm.campaignName,
+          brand: tm.brand || "All Brands",
+          dayOfWeek: tm.dayOfWeek,
+          dayName: tm.dayName,
+          hourOfDay: tm.hourOfDay,
+          endHour: tm.endHour ?? null,
+          bidModifier: tm.bidModifier ?? null,
+          spend: Math.round(tm.spend * 100) / 100,
+          impressions: Math.round(tm.impressions),
+          clicks: Math.round(tm.clicks),
+          conversions: Math.round(tm.orders),
+          sales: Math.round(tm.sales * 100) / 100,
+          ctr,
+          cpc,
+          acos,
+          roas,
+          dateWindow: win,
+        },
+      });
+    },
+    15
+  );
+
+  return aggregated.length;
 }
