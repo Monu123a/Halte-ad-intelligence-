@@ -1,8 +1,10 @@
 import { NextResponse } from "next/server";
+import { revalidatePath } from "next/cache";
 import { getSession } from "@/lib/auth";
 import { MetaAdsConnector } from "@/lib/connector/meta";
-import { encrypt } from "@/lib/crypto";
-import prisma from "@/lib/prisma";
+import { validateAndSaveMetaToken } from "@/lib/metaTokenSync";
+
+export const maxDuration = 60;
 
 export async function GET(req: Request) {
   const session = await getSession();
@@ -31,32 +33,16 @@ export async function GET(req: Request) {
   const connector = new MetaAdsConnector(dynamicRedirectUri);
   try {
     const { accessToken, expiresAt } = await connector.connect(code);
-    const encryptedToken = encrypt(accessToken);
+    const result = await validateAndSaveMetaToken(accessToken, {
+      syncNow: true,
+      defaultExpiresAt: expiresAt,
+    });
+    revalidatePath("/connections");
+    revalidatePath("/");
 
-    // Fetch ad accounts to save connections
-    const accounts = await connector.fetchAdAccounts(accessToken);
-    
-    for (const acc of accounts) {
-      await prisma.adConnection.upsert({
-        where: { platformAccountId: acc.id },
-        update: {
-          accessTokenEnc: encryptedToken,
-          tokenExpiresAt: expiresAt,
-          status: "CONNECTED",
-          label: acc.name
-        },
-        create: {
-          platform: "META",
-          platformAccountId: acc.id,
-          accessTokenEnc: encryptedToken,
-          tokenExpiresAt: expiresAt,
-          status: "CONNECTED",
-          label: acc.name
-        }
-      });
-    }
-
-    return NextResponse.redirect(new URL("/connections", req.url));
+    return NextResponse.redirect(
+      new URL(`/connections?success=meta_connected&count=${result.connectedCount}`, req.url)
+    );
   } catch (error) {
     console.error(error);
     return NextResponse.redirect(new URL("/connections?error=AuthFailed", req.url));

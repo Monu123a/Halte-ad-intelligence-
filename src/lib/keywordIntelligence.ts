@@ -127,6 +127,29 @@ export interface AmazonCampaignBiddingRow {
   bidAction: string;
 }
 
+export type AmazonSuggestionType = "SCALE_BID" | "HARVEST_EXACT" | "REDUCE_BID" | "ADD_NEGATIVE";
+
+export interface AmazonKeywordSuggestion {
+  id: string;
+  actionType: AmazonSuggestionType;
+  keywordText: string;
+  targetingType: string;
+  matchType: string;
+  brand: string;
+  campaignName: string;
+  adGroupName: string;
+  spend: number;
+  clicks: number;
+  orders: number;
+  sales: number;
+  acos: number | null;
+  roas: number | null;
+  currentBid: number | null;
+  recommendedBid: number | null;
+  suggestionTitle: string;
+  suggestionReason: string;
+}
+
 export interface KeywordIntelligencePayload {
   google: {
     targetedKeywords: KeywordRow[];
@@ -145,6 +168,7 @@ export interface KeywordIntelligencePayload {
     targetedKeywords: KeywordRow[];
     searchTerms: KeywordRow[];
     wastedSearchTerms: KeywordRow[];
+    keywordSuggestions: AmazonKeywordSuggestion[];
     strategyBreakdown: AmazonTargetingStrategyRow[];
     campaignBiddingRows: AmazonCampaignBiddingRow[];
     timingByDay: TimingRow[];
@@ -737,6 +761,121 @@ export async function getKeywordIntelligenceData(): Promise<KeywordIntelligenceP
     }))
     .sort((a, b) => ((a.dayOfWeek + 6) % 7) - ((b.dayOfWeek + 6) % 7));
 
+  const exactKeywordSet = new Set(
+    amazonTargetedKeywords
+      .filter((k) => k.matchType.toUpperCase() === "EXACT")
+      .map((k) => `${k.campaignName.toLowerCase()}|${k.keywordText.toLowerCase()}`)
+  );
+
+  const keywordSuggestions: AmazonKeywordSuggestion[] = [];
+
+  for (const k of amazonTargetedKeywords) {
+    const baseBid = k.bidAmount ?? (k.cpc > 0 ? k.cpc : null);
+    if (k.orders >= 1 && (k.roas ?? 0) >= 4) {
+      const recBid = baseBid != null ? Math.round(baseBid * 1.2 * 100) / 100 : null;
+      keywordSuggestions.push({
+        id: `sug-${k.id}`,
+        actionType: "SCALE_BID",
+        keywordText: k.keywordText,
+        targetingType: k.targetingType,
+        matchType: k.matchType,
+        brand: k.brand,
+        campaignName: k.campaignName,
+        adGroupName: k.adGroupName,
+        spend: k.spend,
+        clicks: k.clicks,
+        orders: k.orders,
+        sales: k.sales,
+        acos: k.acos,
+        roas: k.roas,
+        currentBid: k.bidAmount ?? null,
+        recommendedBid: recBid,
+        suggestionTitle: recBid != null ? `Raise Bid +20% (to ₹${recBid})` : "Scale Keyword Budget",
+        suggestionReason: `${k.roas}x ROAS (${k.acos ?? 0}% ACOS) across ${k.orders} order(s) generating ₹${k.sales.toLocaleString()}`
+      });
+    } else if (k.spend >= 100 && k.orders >= 1 && (k.acos ?? 0) > 35) {
+      const recBid = baseBid != null ? Math.round(baseBid * 0.75 * 100) / 100 : null;
+      keywordSuggestions.push({
+        id: `sug-${k.id}`,
+        actionType: "REDUCE_BID",
+        keywordText: k.keywordText,
+        targetingType: k.targetingType,
+        matchType: k.matchType,
+        brand: k.brand,
+        campaignName: k.campaignName,
+        adGroupName: k.adGroupName,
+        spend: k.spend,
+        clicks: k.clicks,
+        orders: k.orders,
+        sales: k.sales,
+        acos: k.acos,
+        roas: k.roas,
+        currentBid: k.bidAmount ?? null,
+        recommendedBid: recBid,
+        suggestionTitle: recBid != null ? `Trim Bid -25% (to ₹${recBid})` : "Reduce Bid / Cap CPC",
+        suggestionReason: `High ${k.acos}% ACOS on ₹${k.spend.toLocaleString()} spend — lower bid to protect margin`
+      });
+    }
+  }
+
+  for (const s of amazonSearchTerms) {
+    const alreadyExact = exactKeywordSet.has(`${s.campaignName.toLowerCase()}|${s.keywordText.toLowerCase()}`);
+    if (s.orders >= 1 && (s.roas ?? 0) >= 3 && !alreadyExact) {
+      const baseCpc = s.cpc > 0 ? s.cpc : (s.bidAmount ?? 3);
+      const recBid = Math.round(Math.max(baseCpc * 1.15, s.bidAmount ?? 0) * 100) / 100;
+      keywordSuggestions.push({
+        id: `sug-${s.id}`,
+        actionType: "HARVEST_EXACT",
+        keywordText: s.keywordText,
+        targetingType: s.targetingType,
+        matchType: s.matchType,
+        brand: s.brand,
+        campaignName: s.campaignName,
+        adGroupName: s.adGroupName,
+        spend: s.spend,
+        clicks: s.clicks,
+        orders: s.orders,
+        sales: s.sales,
+        acos: s.acos,
+        roas: s.roas,
+        currentBid: s.bidAmount ?? null,
+        recommendedBid: recBid,
+        suggestionTitle: `Add as Exact Match @ ₹${recBid}`,
+        suggestionReason: `Proven shopper search term: ${s.orders} order(s), ₹${s.sales.toLocaleString()} sales (${s.roas}x ROAS)`
+      });
+    }
+  }
+
+  for (const w of amazonWastedSearchTerms) {
+    keywordSuggestions.push({
+      id: `sug-${w.id}`,
+      actionType: "ADD_NEGATIVE",
+      keywordText: w.keywordText,
+      targetingType: w.targetingType,
+      matchType: w.matchType,
+      brand: w.brand,
+      campaignName: w.campaignName,
+      adGroupName: w.adGroupName,
+      spend: w.spend,
+      clicks: w.clicks,
+      orders: w.orders,
+      sales: w.sales,
+      acos: w.acos,
+      roas: w.roas,
+      currentBid: w.bidAmount ?? null,
+      recommendedBid: 0,
+      suggestionTitle: w.targetingType === "SEARCH_TERM" ? "Add Negative Exact" : "Pause / Lower Bid -50%",
+      suggestionReason: w.wasteReason || `₹${w.spend.toLocaleString()} wasted with 0 orders`
+    });
+  }
+
+  keywordSuggestions.sort((a, b) => {
+    const rank = { HARVEST_EXACT: 1, SCALE_BID: 2, ADD_NEGATIVE: 3, REDUCE_BID: 4 };
+    const diff = rank[a.actionType] - rank[b.actionType];
+    if (diff !== 0) return diff;
+    return (b.sales + b.spend) - (a.sales + a.spend);
+  });
+
   return {
     google: {
       targetedKeywords,
@@ -755,6 +894,7 @@ export async function getKeywordIntelligenceData(): Promise<KeywordIntelligenceP
       targetedKeywords: amazonTargetedKeywords,
       searchTerms: amazonSearchTerms,
       wastedSearchTerms: amazonWastedSearchTerms,
+      keywordSuggestions,
       strategyBreakdown,
       campaignBiddingRows,
       timingByDay: dbAmzDays.length > 0 ? dbAmzDays : derivedAmzDays,

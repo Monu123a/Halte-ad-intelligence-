@@ -28,10 +28,11 @@ export function KeywordGeoResearchPanel({
   data?: KeywordIntelligencePayload;
 }) {
   const [googleTab, setGoogleTab] = useState<"KEYWORDS" | "SEARCH_TERMS" | "TIMING" | "GEO" | "RESEARCH">("KEYWORDS");
-  const [amazonTab, setAmazonTab] = useState<"STRATEGY" | "KEYWORDS" | "TIMING" | "RESEARCH">(
-    data?.amazon.hasGranularKeywordReport ? "KEYWORDS" : "STRATEGY"
+  const [amazonTab, setAmazonTab] = useState<"SUGGESTIONS" | "STRATEGY" | "KEYWORDS" | "TIMING" | "RESEARCH">(
+    data?.amazon.hasGranularKeywordReport ? "SUGGESTIONS" : "STRATEGY"
   );
   const [amazonKwSubFilter, setAmazonKwSubFilter] = useState<"ALL" | "KEYWORD" | "SEARCH_TERM" | "WASTED">("ALL");
+  const [amazonSugFilter, setAmazonSugFilter] = useState<"ALL" | "HARVEST_EXACT" | "SCALE_BID" | "ADD_NEGATIVE" | "REDUCE_BID">("ALL");
   const [isUploadingAmzKw, setIsUploadingAmzKw] = useState(false);
   const [amzKwUploadMsg, setAmzKwUploadMsg] = useState<{ success: boolean; message: string } | null>(null);
   const [brandFilter, setBrandFilter] = useState<string>("ALL");
@@ -692,6 +693,22 @@ export function KeywordGeoResearchPanel({
     );
   });
   const amzWastedTerms = data.amazon.wastedSearchTerms.map((w) => w.keywordText);
+  const filteredAmzSuggestions = (data.amazon.keywordSuggestions || []).filter((s) => {
+    if (brandFilter !== "ALL" && s.brand?.toLowerCase() !== brandFilter.toLowerCase()) return false;
+    if (amazonSugFilter !== "ALL" && s.actionType !== amazonSugFilter) return false;
+    if (!q) return true;
+    return (
+      s.keywordText.toLowerCase().includes(q) ||
+      s.campaignName.toLowerCase().includes(q) ||
+      s.suggestionTitle.toLowerCase().includes(q)
+    );
+  });
+  const harvestExactList = (data.amazon.keywordSuggestions || [])
+    .filter((s) => s.actionType === "HARVEST_EXACT" && (brandFilter === "ALL" || s.brand?.toLowerCase() === brandFilter.toLowerCase()))
+    .map((s) => s.keywordText);
+  const negSuggestList = (data.amazon.keywordSuggestions || [])
+    .filter((s) => s.actionType === "ADD_NEGATIVE" && (brandFilter === "ALL" || s.brand?.toLowerCase() === brandFilter.toLowerCase()))
+    .map((s) => s.keywordText);
 
   return (
     <div className="border border-stone rounded-md bg-card overflow-hidden">
@@ -763,6 +780,14 @@ export function KeywordGeoResearchPanel({
       {/* Tab Bar */}
       <div className="px-4 py-2 bg-stone/10 border-b border-stone flex flex-wrap gap-1.5">
         <button
+          onClick={() => setAmazonTab("SUGGESTIONS")}
+          className={`px-3 py-1.5 rounded text-[11.5px] font-semibold transition-all ${
+            amazonTab === "SUGGESTIONS" ? "bg-green text-white" : "bg-card text-ink-soft border border-stone hover:text-ink"
+          }`}
+        >
+          💡 Keyword Suggestions ({filteredAmzSuggestions.length})
+        </button>
+        <button
           onClick={() => setAmazonTab("STRATEGY")}
           className={`px-3 py-1.5 rounded text-[11.5px] font-semibold transition-all ${
             amazonTab === "STRATEGY" ? "bg-ink text-white" : "bg-card text-ink-soft border border-stone hover:text-ink"
@@ -795,6 +820,158 @@ export function KeywordGeoResearchPanel({
           🧪 Amazon Keyword Research Bank ({blueprints.length})
         </button>
       </div>
+
+      {amazonTab === "SUGGESTIONS" && (() => {
+        const allSugs = (data.amazon.keywordSuggestions || []).filter(
+          (s) => brandFilter === "ALL" || s.brand?.toLowerCase() === brandFilter.toLowerCase()
+        );
+        const harvestCnt = allSugs.filter((s) => s.actionType === "HARVEST_EXACT").length;
+        const scaleCnt = allSugs.filter((s) => s.actionType === "SCALE_BID").length;
+        const negCnt = allSugs.filter((s) => s.actionType === "ADD_NEGATIVE").length;
+        const trimCnt = allSugs.filter((s) => s.actionType === "REDUCE_BID").length;
+        const wastedSum = Math.round(
+          allSugs.filter((s) => s.actionType === "ADD_NEGATIVE").reduce((acc, s) => acc + s.spend, 0)
+        );
+        const harvestSales = Math.round(
+          allSugs.filter((s) => s.actionType === "HARVEST_EXACT").reduce((acc, s) => acc + s.sales, 0)
+        );
+
+        return (
+          <div className="p-4 space-y-4">
+            {allSugs.length === 0 ? (
+              <div className="py-8 text-center text-ink-soft text-[12.5px]">
+                Upload an Amazon Search Term / Targeting CSV above to generate keyword-by-keyword bid &amp; negative suggestions.
+              </div>
+            ) : (
+              <>
+                <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
+                  <div className="bg-green-tint/40 border border-green/25 rounded p-3">
+                    <div className="text-[10.5px] font-bold uppercase text-green">Harvest Exact Search Terms</div>
+                    <div className="font-serif text-[20px] font-bold text-ink mt-0.5">{harvestCnt} terms</div>
+                    <div className="text-[11px] text-ink-soft">Drove ₹{harvestSales.toLocaleString()} sales</div>
+                  </div>
+                  <div className="bg-[#FAF9F6] border border-stone rounded p-3">
+                    <div className="text-[10.5px] font-bold uppercase text-slate">Scale Winning Bids (+20%)</div>
+                    <div className="font-serif text-[20px] font-bold text-ink mt-0.5">{scaleCnt} keywords</div>
+                    <div className="text-[11px] text-ink-soft">ROAS ≥ 4.0x proven targets</div>
+                  </div>
+                  <div className="bg-rust-tint/40 border border-rust/25 rounded p-3">
+                    <div className="text-[10.5px] font-bold uppercase text-rust">Negative / Pause Leaks</div>
+                    <div className="font-serif text-[20px] font-bold text-rust mt-0.5">{negCnt} terms</div>
+                    <div className="text-[11px] text-ink-soft">₹{wastedSum.toLocaleString()} wasted @ 0 orders</div>
+                  </div>
+                  <div className="bg-amber-tint/40 border border-amber/25 rounded p-3">
+                    <div className="text-[10.5px] font-bold uppercase text-amber">Trim High-ACOS Bids (-25%)</div>
+                    <div className="font-serif text-[20px] font-bold text-ink mt-0.5">{trimCnt} keywords</div>
+                    <div className="text-[11px] text-ink-soft">ACOS &gt; 35% optimization</div>
+                  </div>
+                </div>
+
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex flex-wrap gap-1.5">
+                    {(
+                      [
+                        { k: "ALL", label: `All Suggestions (${allSugs.length})` },
+                        { k: "HARVEST_EXACT", label: `🌱 Harvest Exact (${harvestCnt})` },
+                        { k: "SCALE_BID", label: `📈 Raise Bid (${scaleCnt})` },
+                        { k: "ADD_NEGATIVE", label: `🛑 Add Negative (${negCnt})` },
+                        { k: "REDUCE_BID", label: `✂️ Trim Bid (${trimCnt})` },
+                      ] as const
+                    ).map((sub) => (
+                      <button
+                        key={sub.k}
+                        onClick={() => setAmazonSugFilter(sub.k)}
+                        className={`px-2.5 py-1 rounded text-[11px] font-semibold border transition-colors ${
+                          amazonSugFilter === sub.k
+                            ? "bg-ink text-white border-ink"
+                            : "bg-[#FAF9F6] text-ink-soft border-stone hover:text-ink"
+                        }`}
+                      >
+                        {sub.label}
+                      </button>
+                    ))}
+                  </div>
+
+                  <div className="flex flex-wrap gap-2">
+                    {harvestExactList.length > 0 && (
+                      <button
+                        onClick={() => copyList("amz_harvest_exact", harvestExactList)}
+                        className="text-[11px] font-semibold px-2.5 py-1 rounded bg-green-tint text-green border border-green/30 hover:bg-green hover:text-white transition-colors flex items-center gap-1.5"
+                      >
+                        {copiedKey === "amz_harvest_exact" ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
+                        <span>{copiedKey === "amz_harvest_exact" ? "Copied Exact Winners!" : `Copy ${harvestExactList.length} Exact Winners`}</span>
+                      </button>
+                    )}
+                    {negSuggestList.length > 0 && (
+                      <button
+                        onClick={() => copyList("amz_neg_suggest", negSuggestList)}
+                        className="text-[11px] font-semibold px-2.5 py-1 rounded bg-rust-tint text-rust border border-rust/30 hover:bg-rust hover:text-white transition-colors flex items-center gap-1.5"
+                      >
+                        {copiedKey === "amz_neg_suggest" ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
+                        <span>{copiedKey === "amz_neg_suggest" ? "Copied Negatives!" : `Copy ${negSuggestList.length} Negatives`}</span>
+                      </button>
+                    )}
+                  </div>
+                </div>
+
+                <div className="overflow-x-auto max-h-[420px] overflow-y-auto border border-stone rounded">
+                  <table className="w-full text-left text-[12px] border-collapse">
+                    <thead className="sticky top-0 bg-[#FAF9F6] z-10 border-b border-stone text-ink-soft text-[11px] uppercase">
+                      <tr>
+                        <th className="py-2.5 px-4">Keyword / Search Term</th>
+                        <th className="py-2.5 px-3">Campaign</th>
+                        <th className="py-2.5 px-3 text-right">Current Bid</th>
+                        <th className="py-2.5 px-3 text-right">Spend</th>
+                        <th className="py-2.5 px-3 text-right">Orders</th>
+                        <th className="py-2.5 px-3 text-right">Sales</th>
+                        <th className="py-2.5 px-3 text-right">ROAS</th>
+                        <th className="py-2.5 px-3">Suggested Action</th>
+                        <th className="py-2.5 px-4">Why</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-stone">
+                      {filteredAmzSuggestions.slice(0, 120).map((s) => (
+                        <tr key={s.id} className="hover:bg-[#FAF9F6]/70">
+                          <td className="py-2.5 px-4">
+                            <div className="font-semibold text-ink">{s.keywordText}</div>
+                            <div className="text-[10px] font-mono text-ink-soft">
+                              {s.targetingType === "SEARCH_TERM" ? "Search Term" : `Targeted (${s.matchType})`} &bull; {s.brand}
+                            </div>
+                          </td>
+                          <td className="py-2.5 px-3 text-ink-soft max-w-[160px] truncate" title={s.campaignName}>
+                            {s.campaignName}
+                          </td>
+                          <td className="py-2.5 px-3 text-right font-mono">
+                            {s.currentBid != null ? `₹${s.currentBid}` : "—"}
+                          </td>
+                          <td className="py-2.5 px-3 text-right font-serif font-semibold">₹{s.spend.toLocaleString()}</td>
+                          <td className="py-2.5 px-3 text-right font-mono font-semibold">{s.orders}</td>
+                          <td className="py-2.5 px-3 text-right font-serif font-semibold text-green">₹{s.sales.toLocaleString()}</td>
+                          <td className="py-2.5 px-3 text-right font-serif font-bold">{s.roas != null ? `${s.roas}x` : "—"}</td>
+                          <td className="py-2.5 px-3 whitespace-nowrap">
+                            <span
+                              className={`text-[10.5px] font-semibold px-2 py-0.5 rounded border ${
+                                s.actionType === "HARVEST_EXACT" || s.actionType === "SCALE_BID"
+                                  ? "bg-green-tint text-green border-green/25"
+                                  : s.actionType === "ADD_NEGATIVE"
+                                  ? "bg-rust-tint text-rust border-rust/25"
+                                  : "bg-amber-tint text-amber border-amber/25"
+                              }`}
+                            >
+                              {s.suggestionTitle}
+                            </span>
+                          </td>
+                          <td className="py-2.5 px-4 text-[11px] text-ink-soft max-w-[240px]">{s.suggestionReason}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              </>
+            )}
+          </div>
+        );
+      })()}
 
       {amazonTab === "STRATEGY" && (
         <div className="space-y-4">

@@ -379,6 +379,8 @@ ${(storeData?.recentCustomers || []).slice(0, 3).map((c: any) => `  - ${c.name} 
   - 90-Day: ₹${(amazon90.spend || 0).toLocaleString("en-IN")} spend · ₹${(amazon90.sales || 0).toLocaleString("en-IN")} sales
   - Top Converting Campaign: ${amazon30.campaigns?.[0]?.name || "KTK Gardena Manual SP"}
   - Targeting Mix: ${(kwIntel?.amazon.strategyBreakdown || []).map((s) => `${s.strategy}: ₹${s.spend.toLocaleString("en-IN")} spend -> ₹${s.sales.toLocaleString("en-IN")} sales (${s.roas ?? 0}x ROAS)`).join(" | ")}
+  - Live Amazon Keywords & Search Terms Tracked: ${kwIntel?.amazon.targetedKeywords.length || 0} targeted keywords & ${kwIntel?.amazon.searchTerms.length || 0} search terms (${kwIntel?.amazon.keywordSuggestions.length || 0} automated bid/harvest/negative suggestions)
+  - Top Amazon Keyword Suggestions: ${(kwIntel?.amazon.keywordSuggestions || []).slice(0, 8).map((s) => `[${s.actionType}] "${s.keywordText}" (${s.campaignName}): ${s.suggestionTitle} — ${s.suggestionReason}`).join(" | ") || "Upload search term report"}
   - Amazon Day-of-Week Timing: ${(kwIntel?.amazon.timingByDay || []).map((d) => `${d.dayName}: ₹${Math.round(d.spend).toLocaleString("en-IN")} spend -> ₹${Math.round(d.sales).toLocaleString("en-IN")} sales (${d.roas ?? 0}x ROAS)`).join(" | ")}
   - Attribution Note: Amazon Sponsored Ads reports attributed gross revenue (₹${(amazon30.sales || 0).toLocaleString("en-IN")}). The actual customer order count (${storeData?.totalOrders?.toLocaleString() || "29,484"} orders) is tracked and fulfilled in the Halte Core Store Database.
 
