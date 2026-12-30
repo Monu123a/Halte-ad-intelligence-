@@ -134,9 +134,22 @@ export function parseAmazonReportBuffer(buffer: Buffer): ParsedAmazonRow[] {
     const status = getVal("Target status", "Campaign delivery status", "Status", "Campaign Status", "State") || "ENABLED";
     const adGroupName = String(getVal("Ad group name", "Ad Group Name", "Ad Group") || "").trim();
 
-    const searchTermVal = getVal("Search term", "Customer Search Term", "Matched Product");
-    const keywordVal = getVal("Keyword", "Keyword Text", "Target", "Matched target", "Targeting Expression");
-    const rawTargeting = getVal("Targeting");
+    const getExactVal = (...keys: string[]) => {
+      for (const k of keys) {
+        if (r[k] !== undefined && r[k] !== "") return r[k];
+      }
+      for (const k of keys) {
+        const normK = normalize(k);
+        for (const rk of rowKeys) {
+          if (normalize(rk) === normK && r[rk] !== undefined && r[rk] !== "") return r[rk];
+        }
+      }
+      return null;
+    };
+
+    const searchTermVal = getExactVal("Search term", "Customer Search Term", "Search Term", "Matched Product") || getVal("Customer Search Term", "Search Term");
+    const keywordVal = getExactVal("Keyword", "Keyword Text", "Targeting Expression", "Target", "Matched target");
+    const rawTargeting = getExactVal("Targeting");
     const targetingIsMode = typeof rawTargeting === "string" && ["manual", "automatic", "auto"].includes(rawTargeting.trim().toLowerCase());
 
     const searchTermText = searchTermVal ? String(searchTermVal).trim() : null;
