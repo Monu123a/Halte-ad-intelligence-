@@ -130,12 +130,12 @@ export function parseAmazonReportBuffer(buffer: Buffer): ParsedAmazonRow[] {
       }
     }
 
-    const campaignType = getVal("Type", "Campaign Type", "Targeting Type") || "Sponsored Products";
-    const status = getVal("Status", "Campaign Status", "State") || "ENABLED";
-    const adGroupName = String(getVal("Ad Group Name", "Ad group name", "Ad Group") || "").trim();
+    const campaignType = getVal("Ad product", "Type", "Campaign Type", "Targeting Type") || "Sponsored Products";
+    const status = getVal("Target status", "Campaign delivery status", "Status", "Campaign Status", "State") || "ENABLED";
+    const adGroupName = String(getVal("Ad group name", "Ad Group Name", "Ad Group") || "").trim();
 
-    const searchTermVal = getVal("Customer Search Term", "Search Term", "Matched Product");
-    const keywordVal = getVal("Keyword", "Keyword Text", "Targeting Expression");
+    const searchTermVal = getVal("Search term", "Customer Search Term", "Matched Product");
+    const keywordVal = getVal("Keyword", "Keyword Text", "Target", "Matched target", "Targeting Expression");
     const rawTargeting = getVal("Targeting");
     const targetingIsMode = typeof rawTargeting === "string" && ["manual", "automatic", "auto"].includes(rawTargeting.trim().toLowerCase());
 
@@ -157,7 +157,7 @@ export function parseAmazonReportBuffer(buffer: Buffer): ParsedAmazonRow[] {
       targetingType = "KEYWORD";
     }
 
-    const matchTypeRaw = getVal("Match Type", "Match type");
+    const matchTypeRaw = getVal("Targeting match type", "Match Type", "Match type");
     const matchType = matchTypeRaw ? String(matchTypeRaw).trim().toUpperCase() : (targetingType === "SEARCH_TERM" ? "SEARCH_TERM" : keywordText ? "MANUAL" : null);
 
     const cleanNum = (val: any) => {
@@ -177,14 +177,14 @@ export function parseAmazonReportBuffer(buffer: Buffer): ParsedAmazonRow[] {
       return isNaN(n) ? null : n;
     };
 
-    const bidAmount = cleanOptNum(getVal("Bid", "Keyword Bid", "Max Bid", "Ad Group Default Bid", "CPC Bid"));
-    const biddingStrategyVal = getVal("Campaign Bidding Strategy", "Bidding Strategy", "Bidding strategy");
+    const bidAmount = cleanOptNum(getVal("Target bid", "Bid", "Keyword Bid", "Max Bid", "Ad Group Default Bid", "CPC Bid"));
+    const biddingStrategyVal = getVal("Campaign bid strategy", "Campaign Bidding Strategy", "Bidding Strategy", "Bidding strategy");
     const biddingStrategy = biddingStrategyVal ? String(biddingStrategyVal).trim() : null;
     const suggestedBidLow = cleanOptNum(getVal("Suggested Bid (Low)", "Suggested Bid Low", "Suggested Bid"));
     const suggestedBidHigh = cleanOptNum(getVal("Suggested Bid (High)", "Suggested Bid High"));
     const topImpressionPct = cleanOptNum(getVal("Top-of-search IS", "Top-of-search Impression Share", "Top Impression Share"));
     const impressionShare = cleanOptNum(getVal("Impression Share", "Search Impression Share"));
-    const placementVal = getVal("Placement", "Placement Type");
+    const placementVal = getVal("Placement name", "Placement", "Placement Type");
     const placement = placementVal ? String(placementVal).trim() : null;
 
     const rawHourVal = getVal("Hour", "Hour of Day", "Start Time", "Time of Day", "Time");
@@ -200,14 +200,14 @@ export function parseAmazonReportBuffer(buffer: Buffer): ParsedAmazonRow[] {
         if (h >= 0 && h <= 23) hourOfDay = h;
       }
     }
-    const rawDayVal = getVal("Day of Week", "Weekday");
+    const rawDayVal = getVal("Day of week", "Day of Week", "Weekday");
     const dayOfWeekName = rawDayVal ? String(rawDayVal).trim() : null;
 
     const impressions = Math.round(cleanNum(getVal("Impressions", "Impression")));
     const clicks = Math.round(cleanNum(getVal("Clicks", "Click")));
-    const spend = cleanNum(getVal("Spend", "Total cost", "Cost"));
-    const orders = Math.round(cleanNum(getVal("7 Day Total Orders", "14 Day Total Orders", "Total Orders", "Orders", "Units")));
-    const sales = cleanNum(getVal("7 Day Total Sales", "14 Day Total Sales", "Total Sales", "Sales"));
+    const spend = cleanNum(getVal("Total cost", "Spend", "Cost"));
+    const orders = Math.round(cleanNum(getVal("Purchases", "7 Day Total Orders", "14 Day Total Orders", "Total Orders", "Orders", "Units")));
+    const sales = cleanNum(getVal("Sales", "7 Day Total Sales", "14 Day Total Sales", "Total Sales"));
 
     const ctr = impressions > 0 ? (clicks / impressions) * 100 : cleanNum(getVal("CTR", "Click-Through Rate", "Click-Thru Rate"));
     const cpc = clicks > 0 ? spend / clicks : cleanNum(getVal("CPC", "Cost Per Click"));
