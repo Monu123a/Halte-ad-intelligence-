@@ -113,10 +113,15 @@ I am directly connected to your **Halte Production Store Database** (${totalOrde
   const [historySearch, setHistorySearch] = useState("");
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [copiedMessageId, setCopiedMessageId] = useState<string | null>(null);
+  const [copiedKind, setCopiedKind] = useState<"selection" | "message">("message");
+  const [selectedChatText, setSelectedChatText] = useState<string>("");
+  const [selectedMessageId, setSelectedMessageId] = useState<string | null>(null);
+  const [floatingCopied, setFloatingCopied] = useState(false);
   const [expandedSessionId, setExpandedSessionId] = useState<string | null>(null);
   const [isLoaded, setIsLoaded] = useState(false);
 
   const messagesEndRef = useRef<HTMLDivElement>(null);
+  const chatFeedRef = useRef<HTMLDivElement>(null);
 
   // Load sessions from localStorage on mount (scoped to logged-in user)
   useEffect(() => {
@@ -180,6 +185,37 @@ I am directly connected to your **Halte Production Store Database** (${totalOrde
     }
   }, [messages, isLoading, activeTab]);
 
+  // Track highlighted selection inside the chat feed so partial Copy / Share copies ONLY the selection
+  useEffect(() => {
+    const updateSelection = () => {
+      if (activeTab !== "chat") {
+        setSelectedChatText("");
+        setSelectedMessageId(null);
+        return;
+      }
+      const sel = window.getSelection();
+      const text = sel ? sel.toString().trim() : "";
+      if (!text || !chatFeedRef.current || !sel || sel.rangeCount === 0) {
+        setSelectedChatText("");
+        setSelectedMessageId(null);
+        return;
+      }
+      const anchorNode = sel.anchorNode;
+      if (!anchorNode || !chatFeedRef.current.contains(anchorNode)) {
+        setSelectedChatText("");
+        setSelectedMessageId(null);
+        return;
+      }
+      const anchorEl = anchorNode.nodeType === Node.ELEMENT_NODE ? (anchorNode as HTMLElement) : anchorNode.parentElement;
+      const msgEl = anchorEl?.closest("[data-message-id]") as HTMLElement | null;
+      setSelectedChatText(text);
+      setSelectedMessageId(msgEl?.getAttribute("data-message-id") || null);
+    };
+
+    document.addEventListener("selectionchange", updateSelection);
+    return () => document.removeEventListener("selectionchange", updateSelection);
+  }, [activeTab]);
+
   // Start new clean chat session
   const handleNewChat = () => {
     const newSession = createNewSession();
@@ -238,10 +274,14 @@ I am directly connected to your **Halte Production Store Database** (${totalOrde
     });
   };
 
-  // Copy individual message content to clipboard
-  const handleCopyContent = async (id: string, text: string) => {
+  // Copy selected text (if user highlighted a portion) or fall back to individual message content
+  const handleCopyContent = async (id: string, text: string, forceFull = false) => {
     try {
-      await navigator.clipboard.writeText(text);
+      const liveSelection = typeof window !== "undefined" ? (window.getSelection()?.toString().trim() || "") : "";
+      const activeSelection = !forceFull ? (liveSelection || selectedChatText) : "";
+      const textToCopy = activeSelection.length > 0 ? activeSelection : text;
+      await navigator.clipboard.writeText(textToCopy);
+      setCopiedKind(activeSelection.length > 0 ? "selection" : "message");
       setCopiedMessageId(id);
       setTimeout(() => setCopiedMessageId(null), 2000);
     } catch (err) {
@@ -249,23 +289,39 @@ I am directly connected to your **Halte Production Store Database** (${totalOrde
     }
   };
 
-  // Share individual message content (via Native Share on mobile/desktop, or WhatsApp fallback)
+  const handleCopyCurrentSelection = async () => {
+    const liveSelection = typeof window !== "undefined" ? (window.getSelection()?.toString().trim() || "") : "";
+    const textToCopy = liveSelection || selectedChatText;
+    if (!textToCopy) return;
+    try {
+      await navigator.clipboard.writeText(textToCopy);
+      setFloatingCopied(true);
+      setTimeout(() => setFloatingCopied(false), 2000);
+    } catch (err) {
+      console.error("Failed to copy selection:", err);
+    }
+  };
+
+  // Share selected portion if highlighted, else full message content
   const handleShareContent = (text: string, title?: string) => {
+    const liveSelection = typeof window !== "undefined" ? (window.getSelection()?.toString().trim() || "") : "";
+    const activeSelection = liveSelection || selectedChatText;
+    const payload = activeSelection.length > 0 ? activeSelection : text;
     if (typeof navigator !== "undefined" && navigator.share) {
       navigator
         .share({
           title: title || "Halte AI Advisor Strategy",
-          text: text
+          text: payload
         })
         .catch((err) => {
           if (err.name !== "AbortError") {
-            const whatsappUrl = `https://api.whatsapp.com/send?text=${encodeURIComponent(text.slice(0, 4000))}`;
+            const whatsappUrl = `https://api.whatsapp.com/send?text=${encodeURIComponent(payload.slice(0, 4000))}`;
             window.open(whatsappUrl, "_blank", "noopener,noreferrer");
           }
         });
       return;
     }
-    const whatsappUrl = `https://api.whatsapp.com/send?text=${encodeURIComponent(text.slice(0, 4000))}`;
+    const whatsappUrl = `https://api.whatsapp.com/send?text=${encodeURIComponent(payload.slice(0, 4000))}`;
     window.open(whatsappUrl, "_blank", "noopener,noreferrer");
   };
 
@@ -468,7 +524,7 @@ I am directly connected to your **Halte Production Store Database** (${totalOrde
       {activeTab === "chat" && (
         <div className="flex flex-col flex-1 overflow-hidden">
           {/* Suggested Quick Prompt Chips */}
-          <div className="p-2.5 border-b border-stone/60 bg-stone/10 overflow-x-auto flex items-center gap-2 text-[12px]">
+          <div className="p-2.5 border-b border-stone/60 bg-stone/10 overflow-x-auto flex items-center gap-2 text-[12px] select-none">
             <span className="text-ink-soft font-medium shrink-0 flex items-center gap-1 pl-1">
               <HelpCircle className="w-3.5 h-3.5 text-stone-dark" /> Quick Prompts:
             </span>
@@ -484,17 +540,47 @@ I am directly connected to your **Halte Production Store Database** (${totalOrde
             ))}
           </div>
 
+          {selectedChatText && (
+            <div className="px-4 py-1.5 bg-indigo-50 border-b border-indigo-200 flex items-center justify-between gap-2 text-[11.5px] select-none">
+              <span className="text-indigo-900 truncate">
+                Selected text ({selectedChatText.length} chars):{" "}
+                <span className="font-mono text-indigo-700">&ldquo;{selectedChatText.slice(0, 70)}{selectedChatText.length > 70 ? "..." : ""}&rdquo;</span>
+              </span>
+              <button
+                type="button"
+                onMouseDown={(e) => e.preventDefault()}
+                onClick={handleCopyCurrentSelection}
+                className="shrink-0 inline-flex items-center gap-1 px-2.5 py-1 rounded bg-indigo-700 hover:bg-indigo-800 text-white text-[11px] font-semibold transition-colors"
+              >
+                {floatingCopied ? (
+                  <>
+                    <Check className="w-3 h-3" />
+                    <span>Copied Selection!</span>
+                  </>
+                ) : (
+                  <>
+                    <Copy className="w-3 h-3" />
+                    <span>Copy Selected</span>
+                  </>
+                )}
+              </button>
+            </div>
+          )}
+
           {/* Chat Messages Feed */}
-          <div className="flex-1 overflow-y-auto p-5 space-y-5 bg-[#FCFBF8]">
-            {messages.map((m) => (
+          <div ref={chatFeedRef} className="flex-1 overflow-y-auto p-5 space-y-5 bg-[#FCFBF8]">
+            {messages.map((m) => {
+              const hasLocalSelection = Boolean(selectedChatText) && selectedMessageId === m.id;
+              return (
               <div
                 key={m.id}
+                data-message-id={m.id}
                 className={`flex items-start gap-3 ${
                   m.role === "user" ? "justify-end" : "justify-start"
                 }`}
               >
                 {m.role === "assistant" && (
-                  <div className="w-7 h-7 rounded-full bg-slate text-white flex items-center justify-center shrink-0 mt-1 shadow-2xs">
+                  <div className="w-7 h-7 rounded-full bg-slate text-white flex items-center justify-center shrink-0 mt-1 shadow-2xs select-none">
                     <Bot className="w-4 h-4" />
                   </div>
                 )}
@@ -506,10 +592,10 @@ I am directly connected to your **Halte Production Store Database** (${totalOrde
                       : "bg-card border border-stone text-ink rounded-tl-none prose prose-sm max-w-none prose-p:my-1.5 prose-headings:my-2 prose-headings:font-serif prose-table:my-2"
                   }`}
                 >
-                  <div className="whitespace-pre-wrap">{m.content}</div>
+                  <div className="whitespace-pre-wrap select-text">{m.content}</div>
 
                   {m.role === "assistant" ? (
-                    <div className="flex items-center justify-between pt-2.5 mt-3 border-t border-stone/50 not-prose">
+                    <div className="flex items-center justify-between pt-2.5 mt-3 border-t border-stone/50 not-prose select-none">
                       <div className="text-[10.5px] font-mono text-stone-dark">
                         {m.timestamp}
                       </div>
@@ -517,48 +603,65 @@ I am directly connected to your **Halte Production Store Database** (${totalOrde
                       <div className="flex items-center gap-1.5">
                         <button
                           type="button"
+                          onMouseDown={(e) => e.preventDefault()}
                           onClick={() => handleCopyContent(m.id, m.content)}
                           className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-[#FAF9F6] hover:bg-stone/30 border border-stone text-ink-soft hover:text-ink text-[11px] font-medium transition-all active:scale-95 shadow-2xs"
-                          title="Copy message to clipboard"
+                          title={hasLocalSelection ? "Copy highlighted selection only" : "Copy this message to clipboard"}
                         >
                           {copiedMessageId === m.id ? (
                             <>
                               <Check className="w-3.5 h-3.5 text-emerald-600" />
-                              <span className="text-emerald-700 font-semibold">Copied!</span>
+                              <span className="text-emerald-700 font-semibold">
+                                {copiedKind === "selection" ? "Copied Selection!" : "Copied!"}
+                              </span>
                             </>
                           ) : (
                             <>
                               <Copy className="w-3.5 h-3.5" />
-                              <span>Copy</span>
+                              <span>{hasLocalSelection ? "Copy Selection" : "Copy"}</span>
                             </>
                           )}
                         </button>
 
+                        {hasLocalSelection && (
+                          <button
+                            type="button"
+                            onMouseDown={(e) => e.preventDefault()}
+                            onClick={() => handleCopyContent(m.id, m.content, true)}
+                            className="inline-flex items-center gap-1 px-2 py-1 rounded bg-[#FAF9F6] hover:bg-stone/30 border border-stone text-ink-soft hover:text-ink text-[11px] font-medium transition-all active:scale-95 shadow-2xs"
+                            title="Copy entire message"
+                          >
+                            <span>Copy Full</span>
+                          </button>
+                        )}
+
                         <button
                           type="button"
+                          onMouseDown={(e) => e.preventDefault()}
                           onClick={() => handleShareContent(m.content, "Halte AI Advisor Strategy")}
                           className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-[#FAF9F6] hover:bg-stone/30 border border-stone text-emerald-800 hover:text-emerald-950 text-[11px] font-medium transition-all active:scale-95 shadow-2xs"
-                          title="Share to WhatsApp / other apps"
+                          title={hasLocalSelection ? "Share selected text" : "Share to WhatsApp / other apps"}
                         >
                           <Share2 className="w-3.5 h-3.5 text-emerald-600" />
-                          <span>Share</span>
+                          <span>{hasLocalSelection ? "Share Selection" : "Share"}</span>
                         </button>
                       </div>
                     </div>
                   ) : (
-                    <div className="text-[10px] mt-2 font-mono text-stone/60 text-right">
+                    <div className="text-[10px] mt-2 font-mono text-stone/60 text-right select-none">
                       {m.timestamp}
                     </div>
                   )}
                 </div>
 
                 {m.role === "user" && (
-                  <div className="w-7 h-7 rounded-full bg-stone text-ink flex items-center justify-center shrink-0 mt-1">
+                  <div className="w-7 h-7 rounded-full bg-stone text-ink flex items-center justify-center shrink-0 mt-1 select-none">
                     <UserIcon className="w-4 h-4 text-ink-soft" />
                   </div>
                 )}
               </div>
-            ))}
+              );
+            })}
 
             {isLoading && (
               <div className="flex items-start gap-3 justify-start">
