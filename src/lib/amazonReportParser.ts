@@ -304,8 +304,41 @@ export async function ingestAmazonReportRows(rows: ParsedAmazonRow[], sourceLabe
     }
   });
 
-  // 2. Prepare Brand Mapping Lookups
-  const { brands, productToBrandMap } = await loadAmazonBrandContext();
+  // 2. Prepare Brand Mapping Lookups & Existing Amazon Campaigns (deduplicate across legacy amz_A0... IDs vs new numeric IDs)
+  const [{ brands, productToBrandMap }, existingAmzCamps] = await Promise.all([
+    loadAmazonBrandContext(),
+    prisma.campaign.findMany({
+      where: { adConnectionId: conn.id },
+      select: {
+        id: true,
+        name: true,
+        platformCampaignId: true,
+        adSets: { select: { id: true, platformAdSetId: true }, take: 1 }
+      }
+    })
+  ]);
+  const campByLowerName = new Map(existingAmzCamps.map((c) => [c.name.trim().toLowerCase(), c]));
+
+  // Derive overall date range span from "Date range" column (e.g. "Dec 23, 2026 - Dec 29, 2026") when Date column is absent
+  let inferredRangeStart: Date | null = null;
+  let inferredRangeEnd: Date | null = null;
+  if (!hasExplicitDates) {
+    for (const r of rows) {
+      const dr = String(r.raw?.["Date range"] || "").trim();
+      if (!dr || !dr.includes("-")) continue;
+      const parts = dr.split(/\s+-\s+/);
+      if (parts.length === 2) {
+        const d1 = new Date(parts[0].trim());
+        const d2 = new Date(parts[1].trim());
+        if (!isNaN(d1.getTime()) && (!inferredRangeStart || d1 < inferredRangeStart)) {
+          inferredRangeStart = new Date(Date.UTC(d1.getFullYear(), d1.getMonth(), d1.getDate()));
+        }
+        if (!isNaN(d2.getTime()) && (!inferredRangeEnd || d2 > inferredRangeEnd)) {
+          inferredRangeEnd = new Date(Date.UTC(d2.getFullYear(), d2.getMonth(), d2.getDate()));
+        }
+      }
+    }
+  }
 
   // 3. Group rows by campaign
   const campaignNames = Array.from(new Set(rows.map(r => r.campaignName)));
@@ -321,10 +354,11 @@ export async function ingestAmazonReportRows(rows: ParsedAmazonRow[], sourceLabe
     const cRows = rows.filter(r => r.campaignName === cName);
     const { detectedBrand, brandPageId, matchedProducts } = detectAmazonBrand(cName, brands, productToBrandMap);
 
+    const existingCamp = campByLowerName.get(cName.trim().toLowerCase());
     const rawCampId = cRows[0].raw?.["Campaign ID"] || cRows[0].raw?.["Campaign Id"] || cRows[0].raw?.["campaignId"];
     const nameHash = Buffer.from(cName).toString("hex").slice(0, 8);
     const cleanId = cName.replace(/[^a-zA-Z0-9_-]/g, "_").toLowerCase().substring(0, 45);
-    const platformCampaignId = rawCampId ? `amz_${rawCampId}` : `amz_${cleanId}_${nameHash}`;
+    const platformCampaignId = existingCamp?.platformCampaignId || (rawCampId ? `amz_${rawCampId}` : `amz_${cleanId}_${nameHash}`);
 
     // Upsert Campaign
     const campaign = await prisma.campaign.upsert({
@@ -346,8 +380,8 @@ export async function ingestAmazonReportRows(rows: ParsedAmazonRow[], sourceLabe
       }
     });
 
-    // Upsert Default Ad Set for this campaign
-    const platformAdSetId = `amz_adset_${cleanId}`;
+    // Reuse existing Ad Set if campaign already had one, otherwise upsert Default Ad Set
+    const platformAdSetId = existingCamp?.adSets?.[0]?.platformAdSetId || `amz_adset_${cleanId}`;
     const adSet = await prisma.adSet.upsert({
       where: { platformAdSetId },
       update: { name: `${cName} (Ad Group)` },
@@ -360,9 +394,19 @@ export async function ingestAmazonReportRows(rows: ParsedAmazonRow[], sourceLabe
 
     // Aggregate Daily Metrics by date and collect Keyword / Search Term rows for batch aggregation
     const byDate = new Map<string, { date: Date; spend: number; impressions: number; clicks: number; orders: number; sales: number }>();
+    let sumSpend = 0;
+    let sumImpressions = 0;
+    let sumClicks = 0;
+    let sumOrders = 0;
+    let sumSales = 0;
     for (const r of cRows) {
+      sumSpend += r.spend;
+      sumImpressions += r.impressions;
+      sumClicks += r.clicks;
+      sumOrders += r.orders;
+      sumSales += r.sales;
       if (!isSummaryKeywordOnlyUpload) {
-        const metricDate = new Date(r.date.getFullYear(), r.date.getMonth(), r.date.getDate());
+        const metricDate = new Date(Date.UTC(r.date.getFullYear(), r.date.getMonth(), r.date.getDate()));
         const dKey = metricDate.toISOString();
         const cur = byDate.get(dKey) || { date: metricDate, spend: 0, impressions: 0, clicks: 0, orders: 0, sales: 0 };
         cur.spend += r.spend;
@@ -466,8 +510,19 @@ export async function ingestAmazonReportRows(rows: ParsedAmazonRow[], sourceLabe
       }
     }
 
-    // Upsert Daily Metrics unless this was a dateless keyword/search-term summary report
-    if (!isSummaryKeywordOnlyUpload) {
+    // Upsert Daily Metrics (or inferred summary range endpoint when Date column was omitted)
+    if (!isSummaryKeywordOnlyUpload && byDate.size > 0) {
+      const datesArr = Array.from(byDate.values()).map((d) => d.date.getTime());
+      const minDt = new Date(Math.min(...datesArr));
+      const maxDt = new Date(Math.max(...datesArr));
+      // Clear any previous range-summary rows that overlap this exact daily report window to prevent double-counting
+      await prisma.$executeRaw`
+        DELETE FROM "DailyMetric"
+        WHERE "adSetId" = ${adSet.id}
+          AND date >= ${minDt} AND date <= ${maxDt}
+          AND ("rawResponse"->>'source') = 'amazon_range_summary'
+      `;
+
       for (const agg of Array.from(byDate.values())) {
         const aggAcos = agg.sales > 0 ? Math.round((agg.spend / agg.sales) * 1000) / 10 : null;
         const aggRoas = agg.spend > 0 ? Math.round((agg.sales / agg.spend) * 100) / 100 : null;
@@ -520,6 +575,58 @@ export async function ingestAmazonReportRows(rows: ParsedAmazonRow[], sourceLabe
               roas: aggRoas,
               conversions: agg.orders,
               source: hasKeywordRows ? "amazon_keyword_report" : "amazon_report"
+            }
+          }
+        });
+      }
+    } else if (isSummaryKeywordOnlyUpload && inferredRangeEnd && (sumSpend > 0 || sumSales > 0 || sumImpressions > 0)) {
+      const existingExactDaily = await prisma.dailyMetric.findFirst({
+        where: {
+          adSetId: adSet.id,
+          date: {
+            gte: inferredRangeStart || inferredRangeEnd,
+            lte: inferredRangeEnd
+          }
+        },
+        select: { id: true, rawResponse: true }
+      });
+      const existingSrc = (existingExactDaily?.rawResponse as any)?.source;
+      if (!existingExactDaily || existingSrc === "amazon_range_summary") {
+        const rangeAcos = sumSales > 0 ? Math.round((sumSpend / sumSales) * 1000) / 10 : null;
+        const rangeRoas = sumSpend > 0 ? Math.round((sumSales / sumSpend) * 100) / 100 : null;
+        await prisma.dailyMetric.upsert({
+          where: {
+            adSetId_date: {
+              adSetId: adSet.id,
+              date: inferredRangeEnd
+            }
+          },
+          update: {
+            spend: Math.round(sumSpend * 100) / 100,
+            impressions: Math.round(sumImpressions),
+            clicks: Math.round(sumClicks),
+            rawResponse: {
+              orders: Math.round(sumOrders),
+              sales: Math.round(sumSales * 100) / 100,
+              acos: rangeAcos,
+              roas: rangeRoas,
+              conversions: Math.round(sumOrders),
+              source: "amazon_range_summary"
+            }
+          },
+          create: {
+            adSetId: adSet.id,
+            date: inferredRangeEnd,
+            spend: Math.round(sumSpend * 100) / 100,
+            impressions: Math.round(sumImpressions),
+            clicks: Math.round(sumClicks),
+            rawResponse: {
+              orders: Math.round(sumOrders),
+              sales: Math.round(sumSales * 100) / 100,
+              acos: rangeAcos,
+              roas: rangeRoas,
+              conversions: Math.round(sumOrders),
+              source: "amazon_range_summary"
             }
           }
         });
